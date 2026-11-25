@@ -154,7 +154,12 @@ sealed class TrayApp : ApplicationContext
                 items.Add(Item($"{store.Name}  ·  {Distance(meters)}", () => ConnectAsync(store, null), Tip(store)));
         }
         else
-            items.Add(Item("連線到最近的門市", ConnectNearestAsync));
+        {
+            // Greyed but clickable: a disabled item could not explain how to grant the permission.
+            var nearestItem = Item("連線到最近的門市", ConnectNearestAsync);
+            if (location.Permission != LocationPermission.Allowed) nearestItem.ForeColor = SystemColors.GrayText;
+            items.Add(nearestItem);
+        }
 
         var all = new ToolStripMenuItem(Escape(onlyKnown ? "所有連過的門市" : "所有門市")) { Enabled = stores.Count > 0 };
         foreach (var (city, cityStores) in Stores.ByCity(stores))
@@ -258,7 +263,7 @@ sealed class TrayApp : ApplicationContext
     private async Task ConnectNearestAsync(bool replaceOther, bool useLocation = true)
     {
         var result = await RunManualAsync(token => connector.ConnectNearestAsync(
-            useLocation ? location : null, Stores.All, RecentStores(), replaceOther, token));
+            useLocation ? location : null, Stores.All, RecentStores(), replaceOther, token), needPosition: useLocation);
         if (IsNoLouisa(result) && !closing) await ChooseStoreAsync();
     }
 
@@ -310,7 +315,7 @@ sealed class TrayApp : ApplicationContext
     }
 
     /// A user action: supersedes auto-connect and always reports its outcome (no Louisa nearby: the caller decides).
-    private async Task<WifiResult?> RunManualAsync(Func<CancellationToken, Task<WifiResult>> work)
+    private async Task<WifiResult?> RunManualAsync(Func<CancellationToken, Task<WifiResult>> work, bool needPosition = false)
     {
         if (closing) return null;
         if (manualRunning)
@@ -322,7 +327,8 @@ sealed class TrayApp : ApplicationContext
         connector.CancelAutomatic();
         try
         {
-            if (!wifi.HasInternet) await EnsureLocationAccessAsync(userInitiated: true);
+            // A chosen store still connects without the permission (no base station check), so only locating asks.
+            if (needPosition && !await EnsureLocationAccessAsync(userInitiated: true, needPosition: true)) return null;
             if (closing) return null;
             var result = await work(lifetime.Token);
             if (!closing && !IsNoLouisa(result)) NotifyResult(result);
@@ -478,7 +484,7 @@ sealed class TrayApp : ApplicationContext
     private async Task ManagePermissionAsync()
     {
         if (!BeginDialog()) return;
-        try { await EnsureLocationAccessAsync(userInitiated: true, showSettings: true); }
+        try { await EnsureLocationAccessAsync(userInitiated: true, needPosition: false, showSettings: true); }
         catch (Exception error) { OnStatusChanged(Failure(error)); }
         finally
         {
@@ -487,32 +493,44 @@ sealed class TrayApp : ApplicationContext
         }
     }
 
-    private async Task EnsureLocationAccessAsync(bool userInitiated, bool showSettings = false)
+    /// Only reads the privacy settings; asks Windows (RequestAccessAsync) just before a position is needed
+    /// or when the user opens the permission settings.
+    private async Task<bool> EnsureLocationAccessAsync(bool userInitiated, bool needPosition, bool showSettings = false)
     {
-        var permission = location.Permission;
-        if (permission != LocationPermission.Allowed || showSettings)
+        var asked = false;
+        if (location.Permission != LocationPermission.Allowed || showSettings)
         {
             locationReady = false;
             location.SetWatching(false);
-            if (!userInitiated && permissionNoticeShown) return;
-            permissionNoticeShown = true;
+            if (!showSettings)
+            {
+                // Background: once per launch; a user action (the greyed item) explains itself every time.
+                if (userInitiated || !permissionNoticeShown)
+                    Notify(PermissionNotice, ManagePermissionAsync);
+                permissionNoticeShown = true;
+                return false;
+            }
             using var dialog = new LocationPermissionDialog(location);
-            if (dialog.ShowDialog() != DialogResult.OK || closing) return;
+            if (dialog.ShowDialog() != DialogResult.OK || closing) return false;
+            asked = true;
         }
 
-        if (!locationReady)
+        if (!locationReady && (needPosition || asked))
         {
-            permission = await location.RequestAccessAsync();
-            if (closing) return;
+            var permission = await location.RequestAccessAsync();
+            if (closing) return false;
             if (permission != LocationPermission.Allowed)
             {
                 OnStatusChanged(WifiResult.Idle("Windows 尚未允許定位或 Wi-Fi 資訊，請檢查定位設定。"));
-                return;
+                return false;
             }
             locationReady = true;
         }
-        location.SetWatching(settings.AutoConnect && settings.UseLocation);
+        location.SetWatching(locationReady && settings.AutoConnect && settings.UseLocation);
+        return true;
     }
+
+    private const string PermissionNotice = "Windows 尚未允許定位，無法掃描附近的路易莎 Wi-Fi。\n點這則通知可開啟權限設定。";
 
     // MARK: - Auto-connect
 
@@ -528,7 +546,7 @@ sealed class TrayApp : ApplicationContext
         automaticRunning = true;
         try
         {
-            await EnsureLocationAccessAsync(userInitiated: false);
+            await EnsureLocationAccessAsync(userInitiated: false, needPosition: settings.UseLocation);
             if (closing || manualRunning || !settings.AutoConnect) return;
             var result = await connector.AutoConnectAsync(
                 settings.UseLocation ? location : null, Stores.All, RecentStores(), lifetime.Token);
@@ -614,7 +632,7 @@ sealed class TrayApp : ApplicationContext
             if (result.Status is WifiStatus.Connected or WifiStatus.Failed) NotifyResult(result);
             else if (result.JoiningOther is { } other)
                 Notify($"Windows 正在連線 {other}。\n點這則通知可中斷它，改連路易莎 Wi-Fi。",
-                    () => ConnectNearestAsync(replaceOther: true));
+                    () => ConnectNearestAsync(replaceOther: true, useLocation: settings.UseLocation));
         }
 
         uiContext.Post(_ => Update(), null);
