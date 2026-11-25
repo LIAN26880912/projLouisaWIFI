@@ -145,23 +145,26 @@ sealed class TrayApp : ApplicationContext
         }
         items.Add(new ToolStripSeparator());
 
+        // Without the permission Wi-Fi can't be scanned. Greyed but clickable: a disabled item could not explain why.
+        var denied = location.Permission != LocationPermission.Allowed;
+        ToolStripMenuItem Gate(ToolStripMenuItem item)
+        {
+            if (denied) item.ForeColor = SystemColors.GrayText;
+            return item;
+        }
+
         if (onlyKnown && stores.Count == 0)
             items.Add(Disabled("還沒有連過任何門市"));
         else if (here is not null)
         {
             items.Add(Disabled(onlyKnown ? "連過的門市" : "附近門市"));
             foreach (var (store, meters) in Stores.Nearest(here.Latitude, here.Longitude, 6, stores))
-                items.Add(Item($"{store.Name}  ·  {Distance(meters)}", () => ConnectAsync(store, null), Tip(store)));
+                items.Add(Gate(Item($"{store.Name}  ·  {Distance(meters)}", () => ConnectAsync(store, null), Tip(store))));
         }
         else
-        {
-            // Greyed but clickable: a disabled item could not explain how to grant the permission.
-            var nearestItem = Item("連線到最近的門市", ConnectNearestAsync);
-            if (location.Permission != LocationPermission.Allowed) nearestItem.ForeColor = SystemColors.GrayText;
-            items.Add(nearestItem);
-        }
+            items.Add(Gate(Item("連線到最近的門市", ConnectNearestAsync)));
 
-        var all = new ToolStripMenuItem(Escape(onlyKnown ? "所有連過的門市" : "所有門市")) { Enabled = stores.Count > 0 };
+        var all = Gate(new ToolStripMenuItem(Escape(onlyKnown ? "所有連過的門市" : "所有門市")) { Enabled = stores.Count > 0 });
         foreach (var (city, cityStores) in Stores.ByCity(stores))
         {
             var cityItem = new ToolStripMenuItem(Escape($"{city}（{cityStores.Count}）"));
@@ -172,7 +175,7 @@ sealed class TrayApp : ApplicationContext
             all.DropDownItems.Add(cityItem);
         }
         items.Add(all);
-        items.Add(Item("搜尋門市…", ChooseStoreAsync));
+        items.Add(Gate(Item("搜尋門市…", ChooseStoreAsync)));
         items.Add(new ToolStripSeparator());
 
         items.Add(Item("連線統計…", () => { ShowStats(); return Task.CompletedTask; }));
@@ -283,7 +286,7 @@ sealed class TrayApp : ApplicationContext
 
     private async Task ChooseStoreAsync()
     {
-        if (!BeginDialog()) return;
+        if (!await EnsureLocationAccessAsync(userInitiated: true, needPosition: false) || !BeginDialog()) return;
         (Store? Store, string? Password, string? Ssid) choice;
         try
         {
@@ -297,7 +300,7 @@ sealed class TrayApp : ApplicationContext
 
     private async Task EnterPasswordAsync(Store store)
     {
-        if (!BeginDialog()) return;
+        if (!await EnsureLocationAccessAsync(userInitiated: true, needPosition: false) || !BeginDialog()) return;
         string? password;
         try { password = PasswordDialog.Ask(null, store.Name); }
         finally { manualRunning = false; }
@@ -327,8 +330,8 @@ sealed class TrayApp : ApplicationContext
         connector.CancelAutomatic();
         try
         {
-            // A chosen store still connects without the permission (no base station check), so only locating asks.
-            if (needPosition && !await EnsureLocationAccessAsync(userInitiated: true, needPosition: true)) return null;
+            // Without the permission Wi-Fi can't be scanned: notify instead; only locating asks Windows.
+            if (!await EnsureLocationAccessAsync(userInitiated: true, needPosition)) return null;
             if (closing) return null;
             var result = await work(lifetime.Token);
             if (!closing && !IsNoLouisa(result)) NotifyResult(result);
@@ -632,7 +635,7 @@ sealed class TrayApp : ApplicationContext
             if (result.Status is WifiStatus.Connected or WifiStatus.Failed) NotifyResult(result);
             else if (result.JoiningOther is { } other)
                 Notify($"Windows 正在連線 {other}。\n點這則通知可中斷它，改連路易莎 Wi-Fi。",
-                    () => ConnectNearestAsync(replaceOther: true, useLocation: settings.UseLocation));
+                    () => ConnectNearestAsync(replaceOther: true));
         }
 
         uiContext.Post(_ => Update(), null);
