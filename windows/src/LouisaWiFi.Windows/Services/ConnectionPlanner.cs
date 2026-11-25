@@ -393,7 +393,7 @@ public sealed class Connector
 
             if (recent is { Count: > 0 })
             {
-                Trace?.Invoke($"改試最近去過的門市：{string.Join("、", recent.Select(store => store.Name))}");
+                Trace?.Invoke($"改試去過的門市（最近、最常去）：{string.Join("、", recent.Select(store => store.Name))}");
                 result = await TryCandidatesAsync(ConnectionPlanner.Interleave(recent), attempt, cancellationToken);
                 if (result is not null) return result;
             }

@@ -744,4 +744,18 @@ public class AutoConnectTests
             .AutoConnectAsync(null, recent);
         Assert.Equal("還沒有最近去過的門市，請手動選店。", empty?.Message);
     }
+
+    [Fact]
+    public async Task WithLocationNearbyStoresComeBeforeRecentOnes()
+    {
+        var near = StoreAt("附近", 25.001, "n0");
+        var recent = StoreAt("常去", 22, "r0");
+        var wifi = new FakeWifi();
+        var location = new FakeLocation { Result = new LocationResult(Fix(start), null) };
+        var connector = new Connector(wifi, new MemoryLearned(), new MemorySecrets(), new Clock());
+
+        await connector.AutoConnectAsync(location, [near, recent], [recent, near]);
+
+        Assert.Equal(["n0", "r0"], wifi.Tried.Select(item => item.Password));
+    }
 }

@@ -93,6 +93,7 @@ public class UsageTests
         };
 
         Assert.Equal(["丁", "丙", "甲", "乙"], UsageStats.StoresByRecency(usage));
+        Assert.Equal(["甲", "丁", "丙", "乙"], UsageStats.StoresByTime(usage));
     }
 
     [Fact]

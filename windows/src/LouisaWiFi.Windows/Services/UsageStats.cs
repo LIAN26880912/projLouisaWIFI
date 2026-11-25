@@ -45,14 +45,25 @@ public static class UsageStats
 
     /// Stores by last visit (latest first), then by total time; 未知門市 is skipped.
     public static IReadOnlyList<string> StoresByRecency(Usage usage) =>
-        usage.Where(day => DateOnly.TryParseExact(day.Key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
-            .SelectMany(day => day.Value.Where(store => store.Value > 0).Select(store => (Day: day.Key, Name: store.Key, Seconds: store.Value)))
-            .Where(visit => visit.Name != UsageTracker.UnknownStore)
-            .GroupBy(visit => visit.Name)
+        Visits(usage)
             .OrderByDescending(visits => visits.Max(visit => visit.Day), StringComparer.Ordinal)
             .ThenByDescending(visits => visits.Sum(visit => visit.Seconds))
             .Select(visits => visits.Key)
             .ToList();
+
+    /// Stores by total time (most used first); 未知門市 is skipped.
+    public static IReadOnlyList<string> StoresByTime(Usage usage) =>
+        Visits(usage)
+            .OrderByDescending(visits => visits.Sum(visit => visit.Seconds))
+            .ThenByDescending(visits => visits.Max(visit => visit.Day), StringComparer.Ordinal)
+            .Select(visits => visits.Key)
+            .ToList();
+
+    private static IEnumerable<IGrouping<string, (string Day, string Name, double Seconds)>> Visits(Usage usage) =>
+        usage.Where(day => DateOnly.TryParseExact(day.Key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+            .SelectMany(day => day.Value.Where(store => store.Value > 0).Select(store => (Day: day.Key, Name: store.Key, Seconds: store.Value)))
+            .Where(visit => visit.Name != UsageTracker.UnknownStore)
+            .GroupBy(visit => visit.Name);
 
     public static IReadOnlyList<(string Name, double Seconds)> StoreTotals(Usage usage, StatsPeriod period)
     {

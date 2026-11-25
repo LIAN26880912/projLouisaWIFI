@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace LouisaWiFi.Windows.Services;
 
-/// UseLocation off (default): auto-connect skips Windows location and tries recently visited stores instead.
+/// UseLocation off (default): auto-connect skips Windows location; visited stores are tried either way.
 public sealed record AppSettings(bool AutoConnect = true, bool OnlyKnown = false, bool UseLocation = false);
 
 public sealed class SettingsStore

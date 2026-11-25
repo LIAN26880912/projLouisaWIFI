@@ -174,7 +174,7 @@ sealed class TrayApp : ApplicationContext
         items.Add(Item("定位權限設定…", ManagePermissionAsync));
         items.Add(Toggle("自動連線", settings.AutoConnect, ToggleAutoConnect));
         var useLocation = Toggle("用定位找新門市", settings.UseLocation, ToggleUseLocation);
-        useLocation.ToolTipText = "關閉時，自動連線改試最近去過的 3 家門市；「連線到最近的門市」仍會使用定位";
+        useLocation.ToolTipText = "開啟時先試附近 3 家門市；不論開關都會再試最近去過與最常去的門市。「連線到最近的門市」一律使用定位";
         items.Add(useLocation);
         items.Add(Toggle("只顯示連過的門市", onlyKnown, ToggleOnlyKnown));
         var login = Toggle("登入時開啟", SafeLoginEnabled(), ToggleLogin);
@@ -264,12 +264,14 @@ sealed class TrayApp : ApplicationContext
     private static bool IsNoLouisa(WifiResult? result) =>
         result is { Status: WifiStatus.Idle, Message: WifiResult.NoLouisaMessage };
 
-    /// With location off, the 3 most recently visited stores stand in for the nearby ones.
-    private IReadOnlyList<Store>? RecentStores()
+    /// Tried after learned (and nearby) stores: the 3 most recently visited, then the 3 most used.
+    private IReadOnlyList<Store> RecentStores()
     {
-        if (settings.UseLocation) return null;
-        return UsageStats.StoresByRecency(usage.Snapshot())
-            .Select(name => Stores.Named(name)).OfType<Store>().Take(3).ToList();
+        var snapshot = usage.Snapshot();
+        IEnumerable<Store> Top(IReadOnlyList<string> names) =>
+            names.Select(name => Stores.Named(name)).OfType<Store>().Take(3);
+        return Top(UsageStats.StoresByRecency(snapshot)).Concat(Top(UsageStats.StoresByTime(snapshot)))
+            .DistinctBy(store => store.Name).ToList();
     }
 
     private async Task ChooseStoreAsync()
