@@ -9,6 +9,12 @@ sealed class StorePicker : Form
     private readonly ListBox results = new() { Dock = DockStyle.Fill, IntegralHeight = false, FormattingEnabled = true };
     private readonly Button connect = new() { Text = "自動嘗試", AutoSize = true };
     private readonly Button manual = new() { Text = "輸入密碼…", AutoSize = true };
+    // For stores whose Wi-Fi has its own name; a successful join remembers these base stations.
+    private readonly TextBox ssid = new()
+    {
+        Width = 170, Margin = new Padding(3, 5, 3, 3),
+        PlaceholderText = "Wi-Fi 名稱（選填）", AccessibleName = "Wi-Fi 名稱（選填）"
+    };
     private readonly List<Store> stores = Stores.All.ToList();
     private readonly IReadOnlyList<Store> suggestions;
 
@@ -25,6 +31,7 @@ sealed class StorePicker : Form
         buttons.Controls.Add(cancel);
         buttons.Controls.Add(manual);
         buttons.Controls.Add(connect);
+        buttons.Controls.Add(ssid);
         Controls.Add(results);
         Controls.Add(buttons);
         Controls.Add(search);
@@ -61,12 +68,12 @@ sealed class StorePicker : Form
     public Store? SelectedStore => results.SelectedItem as Store;
     public string? Password { get; private set; }
 
-    public static (Store? Store, string? Password) Choose(IReadOnlyList<Store> suggestions)
+    public static (Store? Store, string? Password, string? Ssid) Choose(IReadOnlyList<Store> suggestions)
     {
         using var picker = new StorePicker(suggestions);
         return picker.ShowDialog() == DialogResult.OK
-            ? (picker.SelectedStore, picker.Password)
-            : (null, null);
+            ? (picker.SelectedStore, picker.Password, picker.ssid.Text.Trim() is { Length: > 0 } name ? name : null)
+            : (null, null, null);
     }
 
     private void RefreshResults()

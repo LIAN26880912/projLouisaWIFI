@@ -2,7 +2,7 @@ using LouisaWiFi.Windows.Models;
 
 namespace LouisaWiFi.Windows.Platform;
 
-/// Ssid is the Louisa network the access point broadcasts (see LouisaNetwork).
+/// Ssid is the network the access point broadcasts (see LouisaNetwork).
 public sealed record WifiAccessPoint(string Bssid, int Rssi, string Ssid = LouisaNetwork.DefaultSsid);
 /// Joining: Windows is still associating/authenticating to this (non-Louisa) network.
 public sealed record WifiConnection(string Ssid, string? Bssid, bool Joining = false)
@@ -19,7 +19,7 @@ public interface IWifi
     WifiConnection? Current { get; }
     bool HasInternet { get; }
     bool CanReadBssid { get; }
-    /// Access points of Louisa networks only, strongest first.
+    /// Every named access point, strongest first; the Connector picks the Louisa ones (learned ones may have any name).
     Task<WifiScan> ScanAsync(CancellationToken cancellationToken);
     WifiProfileBackup? CaptureLouisaProfile(string ssid);
     Task<bool> ConnectAsync(string ssid, string password, string? bssid, CancellationToken cancellationToken);

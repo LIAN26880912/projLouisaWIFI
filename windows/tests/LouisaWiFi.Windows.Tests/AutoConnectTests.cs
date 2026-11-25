@@ -181,28 +181,52 @@ public class AutoConnectTests
     }
 
     [Theory]
-    [InlineData("LouisaCoffee", true)]
-    [InlineData("LouisaCoffee879", true)]
-    [InlineData("Louisa Coffee", true)]
-    [InlineData("louisacoffee", false)]
-    [InlineData("LouisaCoffee_Staff", false)]
-    [InlineData("LouisaCoffee879 ", false)]
-    [InlineData("LouisaCoffee\n", false)]
-    [InlineData("Louisa", false)]
-    [InlineData(null, false)]
-    public void LouisaNetworkAcceptsOnlyStoreSsids(string? ssid, bool expected) =>
-        Assert.Equal(expected, LouisaNetwork.IsLouisa(ssid));
+    [InlineData("LouisaCoffee", true, true)]
+    [InlineData("Louisa", true, true)]
+    [InlineData("Louisa Coffee", true, true)]
+    [InlineData("LouisaCoffee879", false, true)]
+    [InlineData("louisacoffee", false, true)]
+    [InlineData("Louisa-Guest", false, true)]
+    [InlineData("路易莎咖啡", false, true)]
+    [InlineData("LouisaCoffee ", false, true)]
+    [InlineData("Suipingyuan", false, false)]
+    [InlineData(null, false, false)]
+    public void LouisaNetworkSeparatesStandardNamesFromLookAlikes(string? ssid, bool standard, bool looksLouisa)
+    {
+        Assert.Equal(standard, LouisaNetwork.IsStandard(ssid));
+        Assert.Equal(looksLouisa, LouisaNetwork.IsLouisa(ssid));
+    }
 
     [Fact]
-    public async Task SuffixedSsidIsJoinedAndLearnedWithoutOtherLouisaNetworks()
+    public void TargetPrefersStandardThenLearnedThenLookAlike()
+    {
+        var learned = new MemoryLearned();
+        learned.Remember(["AA:BB:CC:DD:EE:03"], "店", 0);
+        WifiAccessPoint lookAlike = new("AA:BB:CC:DD:EE:01", -40, "LouisaCoffee879"),
+            own = new("AA:BB:CC:DD:EE:03", -45, "Suipingyuan"),
+            louisa = new("AA:BB:CC:DD:EE:02", -60, "Louisa"),
+            other = new("AA:BB:CC:DD:EE:04", -30, "Home");
+
+        Assert.Equal("Standard:Louisa", Tier([lookAlike, own, louisa, other]));
+        Assert.Equal("Learned:Suipingyuan", Tier([lookAlike, own, other]));
+        Assert.Equal("LookAlike:LouisaCoffee879", Tier([lookAlike, other]));
+        Assert.Null(ConnectionPlanner.Target(new([other]), learned.All));
+
+        string? Tier(WifiAccessPoint[] points) => ConnectionPlanner.Target(new(points), learned.All) is { } target
+            ? $"{target.Tier}:{string.Join(",", target.Scan.AccessPoints.Select(p => p.Ssid))}"
+            : null;
+    }
+
+    [Fact]
+    public async Task StandardNameIsTriedBeforeStrongerLookAlike()
     {
         var store = StoreAt("新店", 25.001, "wrong", "right");
         var wifi = new FakeWifi
         {
             SuccessPassword = "right",
             Scan = new([
-                new WifiAccessPoint(Bssid, -50, "LouisaCoffee879"),
-                new WifiAccessPoint("AA:BB:CC:DD:EE:02", -55, "LouisaCoffee")
+                new WifiAccessPoint("AA:BB:CC:DD:EE:02", -50, "LouisaCoffee879"),
+                new WifiAccessPoint(Bssid, -55, "Louisa")
             ])
         };
         var learned = new MemoryLearned();
@@ -212,24 +236,88 @@ public class AutoConnectTests
         var result = await connector.AutoConnectAsync(location, [store]);
 
         Assert.Equal(WifiStatus.Connected, result?.Status);
-        Assert.Equal("新店", result?.StoreName);
-        Assert.All(wifi.Tried, item => Assert.Equal("LouisaCoffee879", item.Ssid));
-        Assert.Equal("LouisaCoffee879", wifi.CapturedSsid);
+        Assert.All(wifi.Tried, item => Assert.Equal("Louisa", item.Ssid));
         Assert.Equal([LearnedStore.Normalize(Bssid)], learned.All.Keys);
-        Assert.Equal("新店", connector.CurrentStore());
     }
 
     [Fact]
-    public async Task FailedSuffixedSsidRestoresThatProfile()
+    public async Task LookAlikeIsOnlyOfferedAutomaticallyAndTriedWhenTheUserAsks()
     {
         var wifi = new FakeWifi { Scan = new([new WifiAccessPoint(Bssid, -50, "LouisaCoffee879")]) };
         var location = new FakeLocation { Result = new LocationResult(Fix(start), null) };
         var connector = new Connector(wifi, new MemoryLearned(), new MemorySecrets(), new Clock());
+        var store = StoreAt("新店", 25.001, "wrong");
 
-        var result = await connector.AutoConnectAsync(location, [StoreAt("新店", 25.001, "wrong")]);
+        var offered = await connector.AutoConnectAsync(location, [store]);
+        Assert.Equal((WifiStatus.Idle, Suggestion.TryLookAlike), (offered?.Status, offered?.Suggest));
+        Assert.Contains("LouisaCoffee879", offered?.Message);
+        Assert.Empty(wifi.Tried);
 
-        Assert.Equal(WifiStatus.Failed, result?.Status);
+        var result = await connector.ConnectNearestAsync(null, [store], [store]);
+        Assert.Equal((WifiStatus.Failed, Suggestion.PickStore), (result.Status, result.Suggest));
+        Assert.Equal([("wrong", "LouisaCoffee879")], wifi.Tried.Select(item => (item.Password, item.Ssid)));
         Assert.Equal("LouisaCoffee879", wifi.RestoredSsid);
+        Assert.Equal(0, location.Calls);
+    }
+
+    [Fact]
+    public async Task NoLouisaNetworkSuggestsTheStoreSearch()
+    {
+        var wifi = new FakeWifi { Scan = new([new WifiAccessPoint(Bssid, -50, "Home")]) };
+        var connector = new Connector(wifi, new MemoryLearned(), new MemorySecrets(), new Clock());
+
+        var result = await connector.AutoConnectAsync(null, [StoreAt("店", 25, "pw")]);
+
+        Assert.Equal((WifiStatus.Idle, Suggestion.PickStore), (result?.Status, result?.Suggest));
+        Assert.Equal(WifiResult.NoLouisaMessage, result?.Message);
+        Assert.Empty(wifi.Tried);
+    }
+
+    [Fact]
+    public async Task LearnedStoreNetworkTriesOnlyThatStoreAndSurvivesOurOwnJoin()
+    {
+        var store = StoreAt("翠屏園", 24, "first", "remembered", "third");
+        var recent = StoreAt("最近", 25, "recent");
+        var wifi = new FakeWifi { Scan = new([new WifiAccessPoint(Bssid, -50, "Suipingyuan")]) };
+        // Windows reports our own join as "joining" without a name; that must not stop the attempt.
+        wifi.ConnectHandler = (_, _) =>
+        {
+            wifi.Current = new WifiConnection("", null, Joining: true);
+            return Task.FromResult(false);
+        };
+        var learned = new MemoryLearned();
+        learned.Remember([Bssid], store.Name, 1);
+        var connector = new Connector(wifi, learned, new MemorySecrets(), new Clock());
+
+        var result = await connector.AutoConnectAsync(null, [recent, store], [recent]);
+
+        Assert.Equal((WifiStatus.Failed, Suggestion.PickStore), (result?.Status, result?.Suggest));
+        Assert.Equal(["remembered", "first", "third"], wifi.Tried.Select(item => item.Password));
+        Assert.All(wifi.Tried, item => Assert.Equal("Suipingyuan", item.Ssid));
+
+        wifi.Current = new WifiConnection("Suipingyuan", Bssid);
+        Assert.Equal("翠屏園", connector.CurrentStore());
+        Assert.Equal(WifiStatus.Connected, connector.CurrentStatus(null).Status);
+    }
+
+    [Fact]
+    public async Task PickerWifiNameJoinsAndLearnsThatNetwork()
+    {
+        var store = StoreAt("翠屏園", 24, "wrong", "right");
+        var wifi = new FakeWifi
+        {
+            SuccessPassword = "right",
+            Scan = new([new WifiAccessPoint("AA:BB:CC:DD:EE:02", -40, "Louisa"), new WifiAccessPoint(Bssid, -50, "Suipingyuan")])
+        };
+        var learned = new MemoryLearned();
+        var connector = new Connector(wifi, learned, new MemorySecrets(), new Clock());
+
+        Assert.Contains("附近找不到 Nope", (await connector.ConnectAsync(store, ssid: "Nope")).Message);
+        var result = await connector.ConnectAsync(store, ssid: "Suipingyuan");
+
+        Assert.Equal(WifiStatus.Connected, result.Status);
+        Assert.All(wifi.Tried, item => Assert.Equal(("Suipingyuan", Bssid), (item.Ssid, item.Bssid)));
+        Assert.Equal([LearnedStore.Normalize(Bssid)], learned.All.Keys);
     }
 
     [Fact]

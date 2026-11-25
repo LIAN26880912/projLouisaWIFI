@@ -1,5 +1,6 @@
 using LouisaWiFi.Windows.Models;
 using LouisaWiFi.Windows.Platform;
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -8,8 +9,37 @@ namespace LouisaWiFi.Windows.Services;
 public sealed record PasswordCandidate(string Password, int? PasswordIndex);
 public sealed record StorePasswordCandidate(Store Store, PasswordCandidate Candidate);
 
+public enum NetworkTier
+{
+    /// LouisaCoffee, Louisa, Louisa Coffee.
+    Standard,
+    /// Base stations joined before, whatever their name (e.g. a store's own SSID).
+    Learned,
+    /// Names that only look like Louisa; tried only when the user asks.
+    LookAlike
+}
+
+/// The access points of the tier to try, strongest first; every password goes to the strongest one's SSID.
+public sealed record WifiTarget(NetworkTier Tier, WifiScan Scan);
+
 public static class ConnectionPlanner
 {
+    /// The first tier with any access point nearby, or null when nothing looks like Louisa.
+    public static WifiTarget? Target(WifiScan scan, IReadOnlyDictionary<string, LearnedEntry> learned)
+    {
+        foreach (var (tier, match) in new (NetworkTier, Func<WifiAccessPoint, bool>)[]
+        {
+            (NetworkTier.Standard, p => LouisaNetwork.IsStandard(p.Ssid)),
+            (NetworkTier.Learned, p => learned.ContainsKey(LearnedStore.Normalize(p.Bssid))),
+            (NetworkTier.LookAlike, p => LouisaNetwork.IsLouisa(p.Ssid))
+        })
+        {
+            var points = scan.AccessPoints.Where(match).OrderByDescending(p => p.Rssi).ToList();
+            if (points.Count > 0) return new WifiTarget(tier, new WifiScan(points));
+        }
+        return null;
+    }
+
     public static IReadOnlyList<PasswordCandidate> Plan(
         Store store,
         WifiScan scan,
@@ -103,9 +133,11 @@ public sealed class Connector
     /// Decision details for the log: store names and counts only, never passwords, BSSIDs or coordinates.
     public event Action<string>? Trace;
 
-    public async Task<WifiResult> ConnectAsync(Store store, string? password = null, CancellationToken cancellationToken = default)
+    /// ssid: a network the user named for this store (e.g. one with an unusual name); null picks one by NetworkTier.
+    public async Task<WifiResult> ConnectAsync(
+        Store store, string? password = null, string? ssid = null, CancellationToken cancellationToken = default)
     {
-        return await RunAsync(false, async token => await ConnectCoreAsync(store, password, token), cancellationToken)
+        return await RunAsync(false, async token => await ConnectCoreAsync(store, password, ssid, token), cancellationToken)
             ?? throw new InvalidOperationException("手動連線未執行。");
     }
 
@@ -118,10 +150,10 @@ public sealed class Connector
         RunAsync(true, token => AutoConnectCoreAsync(location, stores, recent, manual: false, token), cancellationToken);
 
     /// Menu/CLI "nearest store": same search as auto-connect, but a user action, so it ignores snoozes and the switch,
-    /// and interrupts another network Windows is still joining. replaceOther (the user clicked the "joining"
-    /// notification) also leaves a Wi-Fi network Windows finished joining meanwhile.
+    /// also tries look-alike names, and interrupts another network Windows is still joining. replaceOther (the user
+    /// clicked the "joining" notification) also leaves a Wi-Fi network Windows finished joining meanwhile.
     public async Task<WifiResult> ConnectNearestAsync(
-        ILocationProvider location,
+        ILocationProvider? location,
         IReadOnlyList<Store> stores,
         IReadOnlyList<Store>? recent = null,
         bool replaceOther = false,
@@ -137,11 +169,17 @@ public sealed class Connector
     public string? CurrentStore()
     {
         var current = wifi.Current;
-        if (!LouisaNetwork.IsLouisa(current?.Ssid)) return null;
+        if (!OnLouisa(current)) return null;
         return current.Bssid is not null && learned.All.TryGetValue(LearnedStore.Normalize(current.Bssid), out var entry)
             ? entry.StoreName
             : "";
     }
+
+    /// A Louisa-like name, or a base station learned before whatever its name.
+    private bool OnLouisa([NotNullWhen(true)] WifiConnection? current) =>
+        current is { Joining: false } &&
+        (LouisaNetwork.IsLouisa(current.Ssid) ||
+         current.Bssid is not null && learned.All.ContainsKey(LearnedStore.Normalize(current.Bssid)));
 
     public const string NotConnected = "未連上路易莎 Wi-Fi。";
 
@@ -150,7 +188,7 @@ public sealed class Connector
     public WifiResult CurrentStatus(WifiResult? previous)
     {
         var current = wifi.Current;
-        if (LouisaNetwork.IsLouisa(current?.Ssid)) return LouisaStatus(current);
+        if (OnLouisa(current)) return LouisaStatus(current);
         return previous is { Status: WifiStatus.Failed or WifiStatus.Idle } ? previous : WifiResult.Idle(NotConnected);
     }
 
@@ -204,11 +242,11 @@ public sealed class Connector
         }
     }
 
-    private async Task<WifiResult> ConnectCoreAsync(Store store, string? password, CancellationToken cancellationToken)
+    private async Task<WifiResult> ConnectCoreAsync(Store store, string? password, string? ssid, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var current = wifi.Current;
-        if (LouisaNetwork.IsLouisa(current?.Ssid))
+        if (OnLouisa(current))
             return CurrentLouisa(current);
         // Like macOS: choosing a store leaves another Wi-Fi (e.g. a hotspot); only keep a non-Wi-Fi internet link.
         if (current is null && wifi.HasInternet)
@@ -222,15 +260,22 @@ public sealed class Connector
             try { scan = await wifi.ScanAsync(cancellationToken); }
             catch (UnauthorizedAccessException) { }
         }
-        if (scan is { AccessPoints.Count: 0 })
-            return Report(WifiResult.Failed("附近找不到路易莎 Wi-Fi。"));
+        if (scan is not null)
+        {
+            scan = ssid is null
+                ? ConnectionPlanner.Target(scan, learned.All)?.Scan
+                : new WifiScan(scan.AccessPoints.Where(p => p.Ssid == ssid).ToList()) is { AccessPoints.Count: > 0 } named ? named : null;
+            if (scan is null)
+                return Report(WifiResult.Failed(ssid is null ? WifiResult.NoLouisaMessage : $"附近找不到 {ssid}。")
+                    with { Suggest = Suggestion.PickStore });
+        }
 
         var candidates = ConnectionPlanner.Plan(store, scan ?? new WifiScan([]), learned.All, secrets, password)
             .Select(candidate => new StorePasswordCandidate(store, candidate));
         if (!candidates.Any())
             return Report(WifiResult.Failed("沒有可用的密碼，請輸入店內公告的 Wi-Fi 密碼。"));
 
-        var attempt = new Attempt(scan, automatic: false);
+        var attempt = new Attempt(scan, automatic: false, ssid);
         try
         {
             var result = await TryCandidatesAsync(candidates, attempt, cancellationToken);
@@ -241,7 +286,7 @@ public sealed class Connector
                 return Report(WifiResult.Failed($"無法在未讀取基地台資訊的情況下連上{store.Name}，請確認密碼或開啟定位權限。"));
             return Report(WifiResult.Failed(password is null
                 ? $"無法連上{store.Name}，請確認門市與密碼。"
-                : $"密碼無法連上{store.Name}，請確認店內公告的密碼。"));
+                : $"密碼無法連上{store.Name}，請確認店內公告的密碼。") with { Suggest = Suggestion.PickStore });
         }
         finally
         {
@@ -263,7 +308,7 @@ public sealed class Connector
         else if (now < quietUntil) return null;
         var current = wifi.Current;
         if (current is not { Joining: true }) joiningSince = null;
-        if (LouisaNetwork.IsLouisa(current?.Ssid))
+        if (OnLouisa(current))
             return CurrentLouisa(current);
         var leaveOther = manual && replaceOther;
         if (wifi.HasInternet && !(leaveOther && current is not null))
@@ -281,14 +326,21 @@ public sealed class Connector
         if (!wifi.CanReadBssid)
             return Report(WifiResult.Idle("Windows 未授權 Wi-Fi 定位資訊，請開啟定位設定或手動選店。"));
 
-        WifiScan scan;
-        try { scan = await wifi.ScanAsync(cancellationToken); }
+        WifiScan all;
+        try { all = await wifi.ScanAsync(cancellationToken); }
         catch (UnauthorizedAccessException)
         {
             return Report(WifiResult.Idle("Windows 未授權 Wi-Fi 定位資訊，請開啟定位設定或手動選店。"));
         }
-        if (scan.AccessPoints.Count == 0)
-            return Report(WifiResult.Idle("附近找不到路易莎 Wi-Fi。"));
+        if (ConnectionPlanner.Target(all, learned.All) is not { } target)
+            return Report(WifiResult.NoLouisa());
+        var scan = target.Scan;
+        var names = scan.AccessPoints.Select(p => p.Ssid).Distinct().ToList();
+        if (target.Tier == NetworkTier.LookAlike && !manual)
+        {
+            Trace?.Invoke($"附近只有名稱像路易莎的 Wi-Fi，等使用者決定：{string.Join("、", names)}");
+            return Report(WifiResult.LookAlike(names));
+        }
 
         var key = LearnedStore.Normalize(scan.AccessPoints[0].Bssid);
         foreach (var expired in snoozed.Where(item => item.Value <= now).Select(item => item.Key).ToList())
@@ -298,7 +350,7 @@ public sealed class Connector
             Trace?.Invoke("此基地台先前自動連線失敗，暫停嘗試中。");
             return null;
         }
-        Trace?.Invoke($"掃描到 {scan.AccessPoints.Count} 個路易莎基地台：{string.Join("、", scan.AccessPoints.Select(p => p.Ssid).Distinct())}");
+        Trace?.Invoke($"掃描到 {scan.AccessPoints.Count} 個{TierName(target.Tier)}基地台：{string.Join("、", names)}");
 
         var attempt = new Attempt(scan, automatic: !leaveOther);
         try
@@ -306,6 +358,15 @@ public sealed class Connector
             var known = ConnectionPlanner.Learned(scan, stores, learned.All, secrets);
             var result = await TryCandidatesAsync(known, attempt, cancellationToken);
             if (result is not null) return result;
+
+            if (target.Tier == NetworkTier.Learned)
+            {
+                // A store's own network name: only that store's passwords, never nearby or recent ones.
+                result = await TryCandidatesAsync(
+                    ConnectionPlanner.Interleave(known.Select(c => c.Store).Distinct().ToList()), attempt, cancellationToken)
+                    ?? ExistingConnection(attempt);
+                return result ?? Snooze(key, "自動連線失敗，請手動選擇門市。");
+            }
 
             string? unusable = null;
             if (location is null)
@@ -416,6 +477,13 @@ public sealed class Connector
         return null;
     }
 
+    private static string TierName(NetworkTier tier) => tier switch
+    {
+        NetworkTier.Standard => "路易莎",
+        NetworkTier.Learned => "曾連過的",
+        _ => "名稱像路易莎的"
+    };
+
     private WifiResult JoiningResult(WifiConnection joining)
     {
         var now = clock.GetUtcNow();
@@ -434,8 +502,11 @@ public sealed class Connector
     {
         if (wifi.Current is { } current)
         {
-            if (LouisaNetwork.IsLouisa(current.Ssid))
+            if (OnLouisa(current))
                 return ConnectedDuringAttempt(attempt, current);
+            // Our own join (Windows can't name the SSID while associating) is not the user joining another network.
+            if (current.Joining && attempt.ProfileCaptured && (current.Ssid.Length == 0 || current.Ssid == attempt.Ssid))
+                return null;
             if (attempt.Automatic)
                 return current.Joining ? JoiningResult(current) : Report(WifiResult.Idle("目前已連線，保留現有 Wi-Fi。"));
             return null;
@@ -454,7 +525,7 @@ public sealed class Connector
     private void FinishAttempt(Attempt attempt)
     {
         if (!attempt.ProfileCaptured || attempt.Connected) return;
-        if (wifi.Current is { } current && LouisaNetwork.IsLouisa(current.Ssid))
+        if (wifi.Current is { } current && OnLouisa(current))
             ConnectedDuringAttempt(attempt, current);
         else
             wifi.RestoreLouisaProfile(attempt.Ssid, attempt.OriginalProfile);
@@ -468,11 +539,11 @@ public sealed class Connector
             ? WifiResult.Connected(existing.StoreName)
             : new WifiResult(WifiStatus.Connected, $"已連上 {current.Ssid}，尚未辨識門市。");
 
-    private sealed class Attempt(WifiScan? scan, bool automatic)
+    private sealed class Attempt(WifiScan? scan, bool automatic, string? ssid = null)
     {
         public WifiScan? Scan { get; } = scan;
-        /// The strongest Louisa SSID; every candidate password is tried on this one network.
-        public string Ssid { get; } = scan?.AccessPoints.FirstOrDefault()?.Ssid ?? LouisaNetwork.DefaultSsid;
+        /// The strongest target SSID (or the one the user named); every candidate password is tried on this one network.
+        public string Ssid { get; } = ssid ?? scan?.AccessPoints.FirstOrDefault()?.Ssid ?? LouisaNetwork.DefaultSsid;
         public bool Automatic { get; } = automatic;
         public HashSet<string> Tried { get; } = new(StringComparer.Ordinal);
         public WifiProfileBackup? OriginalProfile { get; set; }
@@ -489,6 +560,6 @@ public sealed class Connector
     private WifiResult Snooze(string key, string message)
     {
         snoozed[key] = clock.GetUtcNow().AddMinutes(10);
-        return Report(WifiResult.Failed(message) with { Snoozed = true });
+        return Report(WifiResult.Failed(message) with { Snoozed = true, Suggest = Suggestion.PickStore });
     }
 }

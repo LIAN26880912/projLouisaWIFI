@@ -42,8 +42,9 @@ sealed class TrayApp : ApplicationContext
     private bool locationReady;
     private bool closing;
     private bool disposed;
-    private bool retryOnClick;
-    private bool replaceOnClick;
+    private Func<Task>? clickAction;
+    /// The "no Louisa / look-alike" notice already shown since the last time we were online.
+    private string? lastSuggestion;
 
     public TrayApp(Connector connector, IWifi wifi, LocationService location, SettingsStore settings,
         UsageTracker usage, LoginItem loginItem, Updater updater, SingleInstance? instance, string[] startupArgs)
@@ -76,9 +77,9 @@ sealed class TrayApp : ApplicationContext
         };
         icon.BalloonTipClicked += (_, _) =>
         {
-            if (!retryOnClick) return;
-            retryOnClick = false;
-            _ = ConnectNearestAsync(replaceOnClick);
+            var action = clickAction;
+            clickAction = null;
+            if (action is not null) _ = action();
         };
         connector.StatusChanged += OnStatusChanged;
         connector.Trace += OnTrace;
@@ -246,13 +247,22 @@ sealed class TrayApp : ApplicationContext
 
     // MARK: - Actions
 
-    private Task ConnectAsync(Store store, string? password) =>
-        RunManualAsync(token => connector.ConnectAsync(store, password, token));
+    private Task ConnectAsync(Store store, string? password, string? ssid = null) =>
+        RunManualAsync(token => connector.ConnectAsync(store, password, ssid, token));
 
     private Task ConnectNearestAsync() => ConnectNearestAsync(replaceOther: false);
 
-    private Task ConnectNearestAsync(bool replaceOther) =>
-        RunManualAsync(token => connector.ConnectNearestAsync(location, Stores.All, RecentStores(), replaceOther, token));
+    /// useLocation false: the look-alike notice follows the location switch instead of always locating.
+    private async Task ConnectNearestAsync(bool replaceOther, bool useLocation = true)
+    {
+        var result = await RunManualAsync(token => connector.ConnectNearestAsync(
+            useLocation ? location : null, Stores.All, RecentStores(), replaceOther, token));
+        if (IsNoLouisa(result) && !closing) await ChooseStoreAsync();
+    }
+
+    /// The nearest-store search found nothing Louisa-like; the store search opens instead of a notice.
+    private static bool IsNoLouisa(WifiResult? result) =>
+        result is { Status: WifiStatus.Idle, Message: WifiResult.NoLouisaMessage };
 
     /// With location off, the 3 most recently visited stores stand in for the nearby ones.
     private IReadOnlyList<Store>? RecentStores()
@@ -265,14 +275,14 @@ sealed class TrayApp : ApplicationContext
     private async Task ChooseStoreAsync()
     {
         if (!BeginDialog()) return;
-        (Store? Store, string? Password) choice;
+        (Store? Store, string? Password, string? Ssid) choice;
         try
         {
             var here = location.LastUsableFix;
             choice = StorePicker.Choose(Stores.Suggestions(here?.Latitude, here?.Longitude, KnownStores()));
         }
         finally { manualRunning = false; }
-        if (choice.Store is { } store) await ConnectAsync(store, choice.Password);
+        if (choice.Store is { } store) await ConnectAsync(store, choice.Password, choice.Ssid);
         else QueueAutomatic();
     }
 
@@ -295,28 +305,30 @@ sealed class TrayApp : ApplicationContext
         return true;
     }
 
-    /// A user action: supersedes auto-connect and always reports its outcome.
-    private async Task RunManualAsync(Func<CancellationToken, Task<WifiResult>> work)
+    /// A user action: supersedes auto-connect and always reports its outcome (no Louisa nearby: the caller decides).
+    private async Task<WifiResult?> RunManualAsync(Func<CancellationToken, Task<WifiResult>> work)
     {
-        if (closing) return;
+        if (closing) return null;
         if (manualRunning)
         {
             Notify("正在進行其他連線操作，請稍候。");
-            return;
+            return null;
         }
         manualRunning = true;
         connector.CancelAutomatic();
         try
         {
             if (!wifi.HasInternet) await EnsureLocationAccessAsync(userInitiated: true);
-            if (closing) return;
+            if (closing) return null;
             var result = await work(lifetime.Token);
-            if (!closing) NotifyResult(result);
+            if (!closing && !IsNoLouisa(result)) NotifyResult(result);
+            return result;
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) { return null; }
         catch (Exception error)
         {
             OnStatusChanged(Failure(error));
+            return null;
         }
         finally
         {
@@ -513,8 +525,17 @@ sealed class TrayApp : ApplicationContext
         try
         {
             await EnsureLocationAccessAsync(userInitiated: false);
-            if (!closing && !manualRunning && settings.AutoConnect)
-                await connector.AutoConnectAsync(settings.UseLocation ? location : null, Stores.All, RecentStores(), lifetime.Token);
+            if (closing || manualRunning || !settings.AutoConnect) return;
+            var result = await connector.AutoConnectAsync(
+                settings.UseLocation ? location : null, Stores.All, RecentStores(), lifetime.Token);
+            if (closing || result is null) return;
+            if (result.Status == WifiStatus.Connected || wifi.HasInternet) lastSuggestion = null;
+            // The 15 s timer keeps checking; say "nothing found" once per offline spell, not every tick.
+            else if (result is { Status: WifiStatus.Idle, Suggest: not Suggestion.None } && result.Message != lastSuggestion)
+            {
+                lastSuggestion = result.Message;
+                NotifyResult(result);
+            }
         }
         catch (OperationCanceledException) { }
         catch (Exception error)
@@ -555,10 +576,10 @@ sealed class TrayApp : ApplicationContext
     {
         if (disposed || closing) return;
         var connecting = Connecting;
-        WifiConnection? current = null;
-        try { current = wifi.Current; }
+        var onLouisa = false;
+        try { onLouisa = !connecting && connector.CurrentStore() is not null; }
         catch (Exception error) { AppLog.Write($"無法讀取目前 Wi-Fi：{error.Message}"); }
-        var next = connecting ? icons.Connecting : LouisaNetwork.IsLouisa(current?.Ssid) ? icons.Connected : icons.Idle;
+        var next = connecting ? icons.Connecting : onLouisa ? icons.Connected : icons.Idle;
         if (icon.Icon != next) icon.Icon = next;
     }
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs args)
@@ -588,7 +609,8 @@ sealed class TrayApp : ApplicationContext
             AppLog.Write(result.Message);
             if (result.Status is WifiStatus.Connected or WifiStatus.Failed) NotifyResult(result);
             else if (result.JoiningOther is { } other)
-                Notify($"Windows 正在連線 {other}。\n點這則通知可中斷它，改連路易莎 Wi-Fi。", retryOnClick: true, replaceOther: true);
+                Notify($"Windows 正在連線 {other}。\n點這則通知可中斷它，改連路易莎 Wi-Fi。",
+                    () => ConnectNearestAsync(replaceOther: true));
         }
 
         uiContext.Post(_ => Update(), null);
@@ -627,20 +649,33 @@ sealed class TrayApp : ApplicationContext
             : error.Message);
     }
 
-    private void NotifyResult(WifiResult result) => Notify(
-        result.Snoozed ? $"{result.Message}\n已暫停自動連線 10 分鐘，點這則通知可立即重試。" : result.Message,
-        retryOnClick: result.Snoozed);
+    private void NotifyResult(WifiResult result)
+    {
+        var message = result.Snoozed ? $"{result.Message}\n已暫停自動連線 10 分鐘。" : result.Message;
+        switch (result.Suggest)
+        {
+            case Suggestion.PickStore:
+                Notify($"{message}\n點這則通知可搜尋門市。", ChooseStoreAsync);
+                break;
+            case Suggestion.TryLookAlike:
+                Notify($"{message}\n點這則通知可嘗試連線。",
+                    () => ConnectNearestAsync(replaceOther: false, useLocation: settings.UseLocation));
+                break;
+            default:
+                Notify(message);
+                break;
+        }
+    }
 
     /// Balloon (a toast on Windows 10/11); the same text within 10 s is shown once.
-    private void Notify(string message, bool retryOnClick = false, bool replaceOther = false)
+    private void Notify(string message, Func<Task>? onClick = null)
     {
         if (disposed || string.IsNullOrWhiteSpace(message)) return;
         var now = Environment.TickCount64;
         if (message == lastBalloon && now - lastBalloonAt < 10_000) return;
         lastBalloon = message;
         lastBalloonAt = now;
-        this.retryOnClick = retryOnClick;
-        replaceOnClick = replaceOther;
+        clickAction = onClick;
         icon.ShowBalloonTip(3000, "路易莎 Wi-Fi", message, ToolTipIcon.None);
     }
 

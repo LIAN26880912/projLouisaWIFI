@@ -79,7 +79,7 @@ public sealed class NativeWifiAdapter : IWifi
             throw new InvalidOperationException("Windows 無法讀取 Wi-Fi 掃描結果。");
         }
         var points = networks
-            .Where(n => LouisaNetwork.IsLouisa(n.Ssid.ToString()))
+            .Where(n => n.Ssid.ToString().Length > 0)
             .Select(n => new WifiAccessPoint(n.Bssid.ToString(), n.Rssi, n.Ssid.ToString()))
             .OrderByDescending(n => n.Rssi)
             .ToList();
@@ -96,7 +96,6 @@ public sealed class NativeWifiAdapter : IWifi
 
     public async Task<bool> ConnectAsync(string ssid, string password, string? bssid, CancellationToken cancellationToken)
     {
-        if (!LouisaNetwork.IsLouisa(ssid)) throw new ArgumentException("不是路易莎的 Wi-Fi。", nameof(ssid));
         var id = InterfaceId();
         // Windows' "connect automatically" belongs to the user: keep the stored profile's choice, new ones stay manual.
         var autoConnect = NativeWifi.EnumerateProfiles()
