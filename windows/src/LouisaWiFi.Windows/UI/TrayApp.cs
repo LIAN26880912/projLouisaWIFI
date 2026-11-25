@@ -125,7 +125,9 @@ sealed class TrayApp : ApplicationContext
             items.Add(new ToolStripSeparator());
         }
 
-        status = Disabled(lastStatus?.Message ?? Connector.NotConnected);
+        status = lastStatus is { Suggest: Suggestion.IdentifyStore } unknown
+            ? Item(unknown.Message, ChooseStoreAsync, "點這裡選擇所在門市，之後會自動辨識")
+            : Disabled(lastStatus?.Message ?? Connector.NotConnected);
         items.Add(status);
 
         var known = KnownStores();
