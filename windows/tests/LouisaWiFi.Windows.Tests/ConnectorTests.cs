@@ -106,17 +106,30 @@ public class ConnectorTests
     }
 
     [Fact]
-    public async Task ExistingUnrecognizedLouisaConnectionDoesNotClaimSelectedStore()
+    public async Task PickingStoreOnUnknownLouisaRemembersItWithoutReconnecting()
     {
-        var wifi = new FakeWifi { Current = new WifiConnection("LouisaCoffee", "00:00:00:00:00:01") };
-        var connector = new Connector(wifi, new MemoryLearned(), new MemorySecrets());
+        const string bssid = "00:00:00:00:00:01";
+        var wifi = new FakeWifi { Current = new WifiConnection("LouisaCoffee", bssid) };
+        var learned = new MemoryLearned();
+        var connector = new Connector(wifi, learned, new MemorySecrets());
+        Assert.Equal(Suggestion.IdentifyStore, connector.CurrentStatus(null).Suggest);
+        var store = TestStore("p0", "p1");
 
-        var result = await connector.ConnectAsync(TestStore("candidate"));
+        var result = await connector.ConnectAsync(store, "typed");
 
-        Assert.Equal(WifiStatus.Connected, result.Status);
-        Assert.Null(result.StoreName);
-        Assert.Equal("已連上 LouisaCoffee，尚未辨識門市。", result.Message);
+        Assert.Equal(WifiResult.Connected("測試門市"), result);
         Assert.Equal(0, wifi.Scans);
+        Assert.Empty(wifi.Tried);
+        Assert.Equal("測試門市", connector.CurrentStore());
+        // The password used is unknown, so next time every password of that store is tried first.
+        Assert.Equal(["p0", "p1"], ConnectionPlanner
+            .Learned(new([new WifiAccessPoint(bssid, -50)]), [store], learned.All, new MemorySecrets())
+            .Select(c => c.Candidate.Password));
+
+        // A station already learned keeps its store; without a base station nothing can be remembered.
+        Assert.Equal("測試門市", (await connector.ConnectAsync(TestStore("other") with { Name = "別家" })).StoreName);
+        wifi.Current = new WifiConnection("LouisaCoffee", null);
+        Assert.Equal(Suggestion.None, connector.CurrentStatus(null).Suggest);
     }
 
     [Fact]

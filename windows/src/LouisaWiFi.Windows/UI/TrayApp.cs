@@ -659,6 +659,9 @@ sealed class TrayApp : ApplicationContext
             case Suggestion.PickStore:
                 Notify($"{message}\n點這則通知可搜尋門市。", ChooseStoreAsync);
                 break;
+            case Suggestion.IdentifyStore:
+                Notify($"{message}\n點這則通知可選擇所在門市，之後會自動辨識。", ChooseStoreAsync);
+                break;
             case Suggestion.TryLookAlike:
                 Notify($"{message}\n點這則通知可嘗試連線。",
                     () => ConnectNearestAsync(replaceOther: false, useLocation: settings.UseLocation));

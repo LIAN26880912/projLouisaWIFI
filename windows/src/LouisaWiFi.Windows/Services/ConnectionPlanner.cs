@@ -85,6 +85,9 @@ public static class ConnectionPlanner
                 candidates.Add(new StorePasswordCandidate(store, new PasswordCandidate(store.Passwords[index], index)));
             else if (entry.PasswordIndex is null && secrets.Get(point.Bssid) is { } password)
                 candidates.Add(new StorePasswordCandidate(store, new PasswordCandidate(password, null)));
+            else
+                // Store picked while already connected: its password is unknown, so try all of the store's.
+                candidates.AddRange(store.Passwords.Select((p, i) => new StorePasswordCandidate(store, new PasswordCandidate(p, i))));
         }
         return candidates;
     }
@@ -247,7 +250,9 @@ public sealed class Connector
         cancellationToken.ThrowIfCancellationRequested();
         var current = wifi.Current;
         if (OnLouisa(current))
-            return CurrentLouisa(current);
+            return current.Bssid is { } bssid && !learned.All.ContainsKey(LearnedStore.Normalize(bssid))
+                ? Identify(store, bssid)
+                : CurrentLouisa(current);
         // Like macOS: choosing a store leaves another Wi-Fi (e.g. a hotspot); only keep a non-Wi-Fi internet link.
         if (current is null && wifi.HasInternet)
             return Report(WifiResult.Idle("目前已可上網，保留現有連線。"));
@@ -519,7 +524,7 @@ public sealed class Connector
         if (!attempt.ProfileCaptured) return CurrentLouisa(current);
         attempt.Connected = true;
         // Windows joined by itself mid-attempt, so the store behind this link is unknown.
-        return Report(new WifiResult(WifiStatus.Connected, $"已連上 {current.Ssid}，尚未辨識門市。"));
+        return Report(WifiResult.Unrecognized(current.Ssid, current.Bssid is not null));
     }
 
     private void FinishAttempt(Attempt attempt)
@@ -531,13 +536,26 @@ public sealed class Connector
             wifi.RestoreLouisaProfile(attempt.Ssid, attempt.OriginalProfile);
     }
 
+    /// Already on an unknown Louisa base station: the user says which store it is, so remember it without reconnecting.
+    /// The password used is unknown; Learned then tries all of this store's passwords.
+    private WifiResult Identify(Store store, string bssid)
+    {
+        try { learned.Remember([bssid], store.Name, null); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return Report(new WifiResult(WifiStatus.Connected, $"無法記住門市資訊：{error.Message}"));
+        }
+        Trace?.Invoke($"已將目前的基地台記為 {store.Name}");
+        return Report(WifiResult.Connected(store.Name));
+    }
+
     private WifiResult CurrentLouisa(WifiConnection current) => Report(LouisaStatus(current));
 
     private WifiResult LouisaStatus(WifiConnection current) =>
         current.Bssid is not null &&
         learned.All.TryGetValue(LearnedStore.Normalize(current.Bssid), out var existing)
             ? WifiResult.Connected(existing.StoreName)
-            : new WifiResult(WifiStatus.Connected, $"已連上 {current.Ssid}，尚未辨識門市。");
+            : WifiResult.Unrecognized(current.Ssid, current.Bssid is not null);
 
     private sealed class Attempt(WifiScan? scan, bool automatic, string? ssid = null)
     {

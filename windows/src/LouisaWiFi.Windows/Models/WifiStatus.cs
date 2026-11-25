@@ -15,7 +15,9 @@ public enum Suggestion
     /// Open the store search, e.g. after every password failed.
     PickStore,
     /// Try the nearby networks whose names only look like Louisa.
-    TryLookAlike
+    TryLookAlike,
+    /// On Louisa Wi-Fi but the base station is unknown: the store the user picks is remembered for it.
+    IdentifyStore
 }
 
 public sealed record WifiResult(WifiStatus Status, string Message, string? StoreName = null)
@@ -37,5 +39,9 @@ public sealed record WifiResult(WifiStatus Status, string Message, string? Store
         new(WifiStatus.Idle, $"Windows 正在連線 {name}…") { JoiningOther = stuck ? name : null };
     public static WifiResult Connecting(string store) => new(WifiStatus.Connecting, $"連線中：{store}…", store);
     public static WifiResult Connected(string store) => new(WifiStatus.Connected, $"已連上：{store}", store);
+    /// Without the base station (no Wi-Fi permission) there is nothing to remember, so no store is offered.
+    public static WifiResult Unrecognized(string ssid, bool identifiable = true) =>
+        new WifiResult(WifiStatus.Connected, $"已連上 {ssid}，尚未辨識門市。")
+            with { Suggest = identifiable ? Suggestion.IdentifyStore : Suggestion.None };
     public static WifiResult Failed(string message) => new(WifiStatus.Failed, message);
 }
