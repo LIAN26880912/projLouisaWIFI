@@ -255,7 +255,7 @@ public sealed class Connector
                 : CurrentLouisa(current);
         // Like macOS: choosing a store leaves another Wi-Fi (e.g. a hotspot); only keep a non-Wi-Fi internet link.
         if (current is null && wifi.HasInternet)
-            return Report(WifiResult.Idle("目前已可上網，保留現有連線。"));
+            return Report(WifiResult.KeepInternet(onWifi: false));
         // A join in progress can make the scan fail; the user chose a store, so stop it first.
         if (current is { Joining: true }) StopJoining(current);
 
@@ -317,7 +317,7 @@ public sealed class Connector
             return CurrentLouisa(current);
         var leaveOther = manual && replaceOther;
         if (wifi.HasInternet && !(leaveOther && current is not null))
-            return Report(WifiResult.Idle("目前已可上網，保留現有連線。"));
+            return Report(WifiResult.KeepInternet(onWifi: current is { Joining: false }));
         if (current is { Joining: true })
         {
             // Never interrupt on our own: the user may be joining a hotspot on purpose.
@@ -327,7 +327,7 @@ public sealed class Connector
             leaveOther = true;
         }
         else if (current is not null && !leaveOther)
-            return Report(WifiResult.Idle("目前已連線，保留現有 Wi-Fi。"));
+            return Report(WifiResult.KeepOther());
         if (!wifi.CanReadBssid)
             return Report(WifiResult.Idle("Windows 未授權 Wi-Fi 定位資訊，請開啟定位設定或手動選店。"));
 
@@ -513,10 +513,10 @@ public sealed class Connector
             if (current.Joining && attempt.ProfileCaptured && (current.Ssid.Length == 0 || current.Ssid == attempt.Ssid))
                 return null;
             if (attempt.Automatic)
-                return current.Joining ? JoiningResult(current) : Report(WifiResult.Idle("目前已連線，保留現有 Wi-Fi。"));
+                return current.Joining ? JoiningResult(current) : Report(WifiResult.KeepOther());
             return null;
         }
-        return wifi.HasInternet ? Report(WifiResult.Idle("目前已可上網，保留現有連線。")) : null;
+        return wifi.HasInternet ? Report(WifiResult.KeepInternet(onWifi: false)) : null;
     }
 
     private WifiResult ConnectedDuringAttempt(Attempt attempt, WifiConnection current)

@@ -466,13 +466,16 @@ public class AutoConnectTests
         var connector = new Connector(wifi, new MemoryLearned(), new MemorySecrets(), new Clock());
         var location = new FakeLocation();
 
-        Assert.Equal(WifiStatus.Idle, (await connector.AutoConnectAsync(location, [store]))?.Status);
+        Assert.False((await connector.AutoConnectAsync(location, [store]))?.OnOtherWifi);
         Assert.Equal(WifiStatus.Idle, (await connector.ConnectAsync(store)).Status);
         Assert.Equal(0, wifi.Scans);
         Assert.Empty(wifi.Tried);
 
-        wifi.HasInternet = false;
+        // Kept on another Wi-Fi: the tray stops polling until Windows reports a network change.
         wifi.Current = new WifiConnection("OtherWiFi", Bssid);
+        Assert.True((await connector.AutoConnectAsync(location, [store]))?.OnOtherWifi);
+        wifi.HasInternet = false;
+        Assert.True((await connector.AutoConnectAsync(location, [store]))?.OnOtherWifi);
         Assert.Equal(WifiStatus.Idle, (await connector.AutoConnectAsync(location, [store]))?.Status);
         Assert.Equal(0, wifi.Scans);
     }

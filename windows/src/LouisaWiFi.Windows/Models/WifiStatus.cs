@@ -27,10 +27,15 @@ public sealed record WifiResult(WifiStatus Status, string Message, string? Store
     /// Windows is still joining this other network; auto-connect leaves it unless the user asks to switch.
     public string? JoiningOther { get; init; }
     public Suggestion Suggest { get; init; }
+    /// Kept on another Wi-Fi: nothing to do until Windows reports a network change.
+    public bool OnOtherWifi { get; init; }
 
     public const string NoLouisaMessage = "附近找不到路易莎 Wi-Fi。";
 
     public static WifiResult Idle(string message) => new(WifiStatus.Idle, message);
+    public static WifiResult KeepOther() => Idle("目前已連線，保留現有 Wi-Fi。") with { OnOtherWifi = true };
+    /// onWifi: the internet link is another Wi-Fi rather than e.g. Ethernet.
+    public static WifiResult KeepInternet(bool onWifi) => Idle("目前已可上網，保留現有連線。") with { OnOtherWifi = onWifi };
     public static WifiResult NoLouisa() => Idle(NoLouisaMessage) with { Suggest = Suggestion.PickStore };
     public static WifiResult LookAlike(IEnumerable<string> names) =>
         Idle($"附近有 {string.Join("、", names)}，可能是路易莎 Wi-Fi。") with { Suggest = Suggestion.TryLookAlike };
