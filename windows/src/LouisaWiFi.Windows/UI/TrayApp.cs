@@ -26,6 +26,9 @@ sealed class TrayApp : ApplicationContext
     private readonly SingleInstance? instance;
     private readonly SynchronizationContext uiContext;
     private readonly System.Windows.Forms.Timer timer;
+    /// On a recognised store: Windows logs every BSSID read as a location access, so the timers trust
+    /// this until a network or power event clears it.
+    private string? settledStore;
     private readonly System.Windows.Forms.Timer usageTimer;
     private readonly System.Windows.Forms.Timer updateTimer;
     private readonly CancellationTokenSource lifetime = new();
@@ -88,7 +91,12 @@ sealed class TrayApp : ApplicationContext
         NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         timer = new System.Windows.Forms.Timer { Interval = 15_000, Enabled = true };
-        timer.Tick += (_, _) => { RefreshIcon(); QueueAutomatic(); };
+        timer.Tick += (_, _) =>
+        {
+            if (settledStore is not null) return;
+            RefreshIcon();
+            QueueAutomatic();
+        };
         // Like macOS Tracker: a minute on Louisa Wi-Fi per tick; timers don't run while asleep.
         usageTimer = new System.Windows.Forms.Timer { Interval = 60_000, Enabled = true };
         usageTimer.Tick += (_, _) => RecordUsage();
@@ -412,7 +420,7 @@ sealed class TrayApp : ApplicationContext
     {
         try
         {
-            if (connector.CurrentStore() is { } store) usage.Add(DateTime.Now, store);
+            if ((settledStore ?? connector.CurrentStore()) is { } store) usage.Add(DateTime.Now, store);
         }
         catch (Exception error)
         {
@@ -593,7 +601,7 @@ sealed class TrayApp : ApplicationContext
 
     private void OnNetworkChanged()
     {
-        uiContext.Post(_ => RefreshIcon(), null);
+        uiContext.Post(_ => { settledStore = null; RefreshIcon(); }, null);
         QueueAutomatic();
     }
 
@@ -602,14 +610,18 @@ sealed class TrayApp : ApplicationContext
         if (disposed || closing) return;
         var connecting = Connecting;
         var onLouisa = false;
-        try { onLouisa = !connecting && connector.CurrentStore() is not null; }
+        try { onLouisa = !connecting && (settledStore ?? connector.CurrentStore()) is not null; }
         catch (Exception error) { AppLog.Write($"無法讀取目前 Wi-Fi：{error.Message}"); }
         var next = connecting ? icons.Connecting : onLouisa ? icons.Connected : icons.Idle;
         if (icon.Icon != next) icon.Icon = next;
     }
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs args)
     {
-        if (args.Mode is PowerModes.Suspend or PowerModes.Resume) AppLog.Write($"power: {args.Mode}");
+        if (args.Mode is PowerModes.Suspend or PowerModes.Resume)
+        {
+            AppLog.Write($"power: {args.Mode}");
+            uiContext.Post(_ => settledStore = null, null);
+        }
         if (args.Mode == PowerModes.Resume) QueueAutomatic();
     }
 
@@ -644,6 +656,7 @@ sealed class TrayApp : ApplicationContext
     private void ShowStatus(WifiResult result)
     {
         lastStatus = result;
+        settledStore = result is { Status: WifiStatus.Connected, StoreName: { } store } ? store : null;
         if (status is not null && !status.IsDisposed) status.Text = Escape(result.Message);
         icon.Text = result.Message.Length > 63 ? result.Message[..60] + "..." : result.Message;
         RefreshIcon();
