@@ -21,6 +21,22 @@ Mac 版 [Louisa Wi-Fi](../README.md) 的 Windows 移植：走進路易莎，Wind
 
 目前沒有程式碼簽章。第一次執行若出現 SmartScreen，請按「其他資訊」→「仍要執行」。
 
+### 從原始碼安裝或更新
+
+需要 .NET 10 SDK。在 repo 根目錄執行；已在執行時，先從系統匣 ☕ 選「結束」：
+
+```powershell
+$env:ARCHS = "x64"   # ARM 電腦改成 arm64
+powershell -ExecutionPolicy Bypass -File windows\build.ps1
+$dir = "$env:LOCALAPPDATA\Programs\LouisaWiFi"
+New-Item -ItemType Directory -Force $dir | Out-Null
+if (Test-Path "$dir\LouisaWiFi.exe") { Copy-Item "$dir\LouisaWiFi.exe" "$dir\LouisaWiFi.old.exe" -Force }
+Copy-Item "windows\build\$env:ARCHS\LouisaWiFi.exe" $dir -Force
+Start-Process "$dir\LouisaWiFi.exe"
+```
+
+設定與連線紀錄在 `%LOCALAPPDATA%\LouisaWiFi\`，替換 exe 不會影響。請固定使用同一個位置，否則「登入時開啟」會失效。新版有問題時，先選「結束」，再把 `LouisaWiFi.old.exe` 複製回 `LouisaWiFi.exe`。
+
 ## 自動連線怎麼運作
 
 「自動連線」預設開啟，可從選單關閉，設定會保留。這是 App 自己的功能，只有 App 在執行時才會運作，與 Windows「已知網路」中的「在範圍內時自動連線」無關。
@@ -82,7 +98,7 @@ LouisaWiFi.exe --show               # 顯示目前狀態
 
 ## 自動更新
 
-發佈版會在啟動 30 秒後檢查一次 fork 的最新 release，之後每 6 小時再檢查一次。有新版時會通知你，從選單最上方選「更新到 X」即可；也可以選「檢查更新」手動檢查。
+發佈版會在啟動 30 秒後檢查一次最新的 release，之後每 6 小時再檢查一次。有新版時會通知你，從選單最上方選「更新到 X」即可；也可以選「檢查更新」手動檢查。
 
 下載的檔案會以 GitHub 提供的 SHA-256 驗證，並確認版本，替換後自動重新啟動。新版若無法啟動，會還原為原本的版本。
 
@@ -116,7 +132,7 @@ LouisaWiFi.exe --show               # 顯示目前狀態
 尚未提供：
 
 - **`louisawifi://` 網址、Raycast 腳本、`status.json`**：請改用上面的命令列。Raycast 腳本只能在 Mac 上使用；若要註冊網址，因為沒有解除安裝程式，刪除資料夾後登錄項目會留下，需要另外設計。
-- **程式碼簽章**：發佈檔由上游的 release workflow 建置，簽章需要使用專案維護者的憑證，因此留給原作者決定。未簽章時 SmartScreen 會提示，見〈安裝〉。
+- **程式碼簽章**：發佈檔由 release workflow 建置，簽章需要專案維護者的憑證，因此留給維護者決定。未簽章時 SmartScreen 會提示，見〈安裝〉。
 - **深色模式**：WinForms 的深色模式（`Application.SetColorMode`）在 .NET 10 仍是實驗功能，且只支援 Windows 11，因此統計視窗固定使用淺色。
 - **「不在選單列顯示」**：請把圖示拖進工作列的 ^ 溢位區。
 
