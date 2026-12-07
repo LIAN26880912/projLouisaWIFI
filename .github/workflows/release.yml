@@ -75,14 +75,8 @@ jobs:
       - run: dotnet test windows/LouisaWiFi.Windows.slnx --configuration Release
       - shell: pwsh
         run: |
-          $version = $env:TAG.TrimStart('v')
-          foreach ($arch in 'x64', 'arm64') {
-            dotnet publish windows/src/LouisaWiFi.Windows/LouisaWiFi.Windows.csproj -c Release -r "win-$arch" `
-              --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-              -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:Version=$version -o "out/$arch"
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            Compress-Archive "out/$arch/*" "LouisaWiFi-windows-$arch.zip"
-          }
-          gh release upload $env:TAG LouisaWiFi-windows-x64.zip LouisaWiFi-windows-arm64.zip
+          $env:VERSION = $env:TAG.TrimStart('v')
+          ./windows/build.ps1
+          gh release upload $env:TAG windows/build/LouisaWiFi-windows-x64.zip windows/build/LouisaWiFi-windows-arm64.zip
         env:
           GH_TOKEN: ${{ github.token }}

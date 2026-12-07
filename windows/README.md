@@ -129,6 +129,14 @@ dotnet test windows\LouisaWiFi.Windows.slnx
 dotnet run --project windows\src\LouisaWiFi.Windows\LouisaWiFi.Windows.csproj
 ```
 
+打包發佈用的 exe 與 zip（對應 Mac 的 `./build.sh`，x64 與 arm64 一起產生在 `windows\build\`）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\build.ps1
+```
+
+可用 `$env:ARCHS="x64"` 只打包一種架構，`$env:VERSION="1.2.3"` 指定版號（發佈時由 tag 帶入）。
+
 也可以直接雙擊 `windows\louisawifi.cmd`。它會建置 Release 版，再啟動 `LouisaWiFi.exe`；若程式已在執行，只會顯示目前狀態。
 
 ## 版本與發佈（維護者）
