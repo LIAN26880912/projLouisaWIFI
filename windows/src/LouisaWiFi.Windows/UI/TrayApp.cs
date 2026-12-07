@@ -266,8 +266,13 @@ sealed class TrayApp : ApplicationContext
 
     // MARK: - Actions
 
+    /// Like macOS: a store with no phone number that was never joined can only use the posted password.
+    /// Naming the store of an unrecognised link needs no password, so that case is left alone.
     private Task ConnectAsync(Store store, string? password, string? ssid = null) =>
-        RunManualAsync(token => connector.ConnectAsync(store, password, ssid, token));
+        password is null && store.Passwords.Count == 0 && !KnownStores().Contains(store.Name)
+            && lastStatus?.Suggest != Suggestion.IdentifyStore
+            ? EnterPasswordAsync(store, ssid)
+            : RunManualAsync(token => connector.ConnectAsync(store, password, ssid, token));
 
     private Task ConnectNearestAsync() => ConnectNearestAsync(replaceOther: false);
 
@@ -307,13 +312,13 @@ sealed class TrayApp : ApplicationContext
         else QueueAutomatic();
     }
 
-    private async Task EnterPasswordAsync(Store store)
+    private async Task EnterPasswordAsync(Store store, string? ssid = null)
     {
         if (!await EnsureLocationAccessAsync(userInitiated: true, needPosition: false) || !BeginDialog()) return;
         string? password;
         try { password = PasswordDialog.Ask(null, store.Name); }
         finally { manualRunning = false; }
-        if (password is not null) await ConnectAsync(store, password);
+        if (password is not null) await ConnectAsync(store, password, ssid);
         else QueueAutomatic();
     }
 

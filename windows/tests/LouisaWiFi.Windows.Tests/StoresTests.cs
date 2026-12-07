@@ -12,7 +12,8 @@ public class StoresTests
     public void EmbeddedDataLoads()
     {
         Assert.True(Stores.All.Count > 400);
-        Assert.All(Stores.All, s => Assert.NotEmpty(s.Passwords));
+        // Stores without a phone number have no candidates; they must stay the exception.
+        Assert.True(Stores.All.Count(s => s.Passwords.Count == 0) < Stores.All.Count / 10);
         Assert.Equal(Stores.All.Count, Stores.All.Select(s => s.Name).Distinct().Count());
     }
 
