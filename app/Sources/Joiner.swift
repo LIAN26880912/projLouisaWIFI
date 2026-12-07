@@ -105,6 +105,9 @@ final class Joiner {
                 return self.report(.failed("附近找不到路易莎 Wi-Fi"), notify: true)
             }
             let tried = password.map { [$0] } ?? self.learnedPasswords(nets.bssids, store: store.name) + store.passwords
+            if tried.isEmpty {
+                return self.report(.failed("\(store.name)沒有密碼資料，請從 ☕ 選單選「輸入密碼…」"), notify: true)
+            }
             for pw in unique(tried) {
                 guard self.current(e) else { return }
                 if self.join(i, nets.best, pw) {
