@@ -121,7 +121,12 @@ public sealed class Connector
     private readonly Dictionary<string, DateTimeOffset> snoozed = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? active;
     private bool activeAutomatic;
-    private bool pauseRequested;
+    /// The run the user paused; checked against each run so a later run never takes it over.
+    private CancellationTokenSource? pausedRun;
+    /// Set while the work holds `serial`: the base station being tried, to snooze if the run is paused.
+    private string? attemptKey;
+    /// A pause before any base station was chosen (e.g. mid-scan) holds back all auto-connect instead.
+    private DateTimeOffset automaticPausedUntil = DateTimeOffset.MinValue;
     private DateTimeOffset quietUntil = DateTimeOffset.MinValue;
     private DateTimeOffset? joiningSince;
 
@@ -208,13 +213,14 @@ public sealed class Connector
     }
 
     /// The user stops the running attempt (automatic or manual); auto-connect then leaves its base station alone
-    /// for 10 minutes, like a failed one. Returns false when nothing was running.
+    /// for 10 minutes, like a failed one, or waits 10 minutes altogether if none was chosen yet (e.g. mid-scan).
+    /// Returns false when nothing was running.
     public bool PauseAttempt()
     {
         lock (gate)
         {
             if (active is null) return false;
-            pauseRequested = true;
+            pausedRun = active;
             active.Cancel();
             return true;
         }
@@ -240,14 +246,25 @@ public sealed class Connector
             current = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             active = current;
             activeAutomatic = automatic;
-            pauseRequested = false;
         }
 
+        string? key = null;
+        var heldBack = false;
         try
         {
             await serial.WaitAsync(current.Token);
             try { return await work(current.Token); }
-            finally { serial.Release(); }
+            finally
+            {
+                key = attemptKey;
+                attemptKey = null;
+                if (key is not null && Paused(current))
+                {
+                    snoozed[key] = clock.GetUtcNow().AddMinutes(10);
+                    Trace?.Invoke("已暫停這次嘗試，10 分鐘內不自動重試此基地台。");
+                }
+                serial.Release();
+            }
         }
         finally
         {
@@ -258,9 +275,24 @@ public sealed class Connector
                     active = null;
                     activeAutomatic = false;
                 }
+                if (ReferenceEquals(pausedRun, current))
+                {
+                    pausedRun = null;
+                    if (key is null)
+                    {
+                        automaticPausedUntil = clock.GetUtcNow().AddMinutes(10);
+                        heldBack = true;
+                    }
+                }
             }
+            if (heldBack) Trace?.Invoke("已暫停這次嘗試，10 分鐘內不自動連線。");
             current.Dispose();
         }
+    }
+
+    private bool Paused(CancellationTokenSource run)
+    {
+        lock (gate) return ReferenceEquals(pausedRun, run);
     }
 
     private async Task<WifiResult> ConnectCoreAsync(Store store, string? password, string? ssid, CancellationToken cancellationToken)
@@ -299,6 +331,7 @@ public sealed class Connector
             return Report(WifiResult.Failed("沒有可用的密碼，請輸入店內公告的 Wi-Fi 密碼。"));
 
         var attempt = new Attempt(scan, automatic: false, ssid);
+        if (scan is not null) attemptKey = LearnedStore.Normalize(scan.AccessPoints[0].Bssid);
         try
         {
             var result = await TryCandidatesAsync(candidates, attempt, cancellationToken);
@@ -328,8 +361,18 @@ public sealed class Connector
     {
         cancellationToken.ThrowIfCancellationRequested();
         var now = clock.GetUtcNow();
-        if (manual) snoozed.Clear();
+        if (manual)
+        {
+            snoozed.Clear();
+            lock (gate) automaticPausedUntil = DateTimeOffset.MinValue;
+        }
         else if (now < quietUntil) return null;
+        else
+        {
+            bool held;
+            lock (gate) held = now < automaticPausedUntil;
+            if (held) return null;
+        }
         var current = wifi.Current;
         if (current is not { Joining: true }) joiningSince = null;
         if (OnLouisa(current))
@@ -377,6 +420,7 @@ public sealed class Connector
         Trace?.Invoke($"掃描到 {scan.AccessPoints.Count} 個{TierName(target.Tier)}基地台：{string.Join("、", names)}");
 
         var attempt = new Attempt(scan, automatic: !leaveOther);
+        attemptKey = key;
         try
         {
             var known = ConnectionPlanner.Learned(scan, stores, learned.All, secrets);
@@ -548,11 +592,6 @@ public sealed class Connector
 
     private void FinishAttempt(Attempt attempt)
     {
-        if (attempt.Scan is { AccessPoints: [var strongest, ..] } && TakePause())
-        {
-            snoozed[LearnedStore.Normalize(strongest.Bssid)] = clock.GetUtcNow().AddMinutes(10);
-            Trace?.Invoke("已暫停這次嘗試，10 分鐘內不自動重試此基地台。");
-        }
         if (!attempt.ProfileCaptured || attempt.Connected) return;
         if (wifi.Current is { } current && OnLouisa(current))
             ConnectedDuringAttempt(attempt, current);
@@ -597,16 +636,6 @@ public sealed class Connector
     {
         StatusChanged?.Invoke(result);
         return result;
-    }
-
-    private bool TakePause()
-    {
-        lock (gate)
-        {
-            var paused = pauseRequested;
-            pauseRequested = false;
-            return paused;
-        }
     }
 
     private WifiResult Snooze(string key, string message)

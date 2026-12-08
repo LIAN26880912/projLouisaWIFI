@@ -38,6 +38,7 @@ public class AutoConnectTests
         public WifiScan Scan { get; set; } = new([new WifiAccessPoint(Bssid, -50)]);
         public string? SuccessPassword { get; set; }
         public Func<string, CancellationToken, Task<bool>>? ConnectHandler { get; set; }
+        public Func<CancellationToken, Task>? ScanGate { get; set; }
         public List<(string Password, string? Bssid, string Ssid)> Tried { get; } = [];
         public int Scans { get; private set; }
         public int Restores { get; private set; }
@@ -45,12 +46,13 @@ public class AutoConnectTests
         public string? CapturedSsid { get; private set; }
         public string? RestoredSsid { get; private set; }
 
-        public Task<WifiScan> ScanAsync(CancellationToken cancellationToken)
+        public async Task<WifiScan> ScanAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Scans++;
+            if (ScanGate is not null) await ScanGate(cancellationToken);
             if (DenyScan) throw new UnauthorizedAccessException("Wi-Fi access denied");
-            return Task.FromResult(Scan);
+            return Scan;
         }
 
         public WifiProfileBackup? CaptureLouisaProfile(string ssid)
@@ -308,6 +310,42 @@ public class AutoConnectTests
         clock.Now = start.AddMinutes(10).AddSeconds(1);
         await connector.AutoConnectAsync(null, [store], [store]);
         Assert.Equal(2, wifi.Tried.Count);
+    }
+
+    [Fact]
+    public async Task PauseDuringScanStartsNoAttemptAndHoldsBackAutoConnectUntilAManualRun()
+    {
+        var store = StoreAt("店", 25, "pw");
+        var scanning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wifi = new FakeWifi
+        {
+            ScanGate = async token =>
+            {
+                scanning.TrySetResult();
+                await Task.Delay(Timeout.Infinite, token);
+            }
+        };
+        var clock = new Clock();
+        var connector = new Connector(wifi, new MemoryLearned(), new MemorySecrets(), clock);
+
+        var automatic = connector.AutoConnectAsync(null, [store], [store]);
+        await scanning.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(connector.PauseAttempt());
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => automatic);
+        Assert.Empty(wifi.Tried);
+
+        wifi.ScanGate = null;
+        clock.Now = start.AddMinutes(9);
+        Assert.Null(await connector.AutoConnectAsync(null, [store], [store]));
+        Assert.Equal(1, wifi.Scans);
+        Assert.Empty(wifi.Tried);
+
+        // A user action is never held back, and ends the pause.
+        await connector.ConnectNearestAsync(null, [store], [store]);
+        Assert.Single(wifi.Tried);
+        clock.Now = start.AddMinutes(9).AddSeconds(20);
+        await connector.AutoConnectAsync(null, [store], [store]);
+        Assert.Equal(3, wifi.Scans);
     }
 
     [Fact]

@@ -513,8 +513,7 @@ sealed class TrayApp : ApplicationContext
     private void PauseAttempt()
     {
         if (closing || !connector.PauseAttempt()) return;
-        // shortcut: a pause during the Wi-Fi scan has no base station to snooze yet, so the next check may retry.
-        OnStatusChanged(WifiResult.Idle("已暫停這次嘗試，10 分鐘內不會自動重試這個基地台。"));
+        OnStatusChanged(WifiResult.Idle("已暫停這次嘗試，10 分鐘內不會自動重試。"));
     }
 
     private void ToggleOnlyKnown()
