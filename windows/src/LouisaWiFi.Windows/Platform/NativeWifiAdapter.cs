@@ -100,7 +100,13 @@ public sealed class NativeWifiAdapter : IWifi
         // Windows' "connect automatically" belongs to the user: keep the stored profile's choice, new ones stay manual.
         var autoConnect = NativeWifi.EnumerateProfiles()
             .FirstOrDefault(p => p.InterfaceInfo.Id == id && p.Name == ssid)?.Document.IsAutoConnectEnabled == true;
-        var xml = ProfileXml.Build(ssid, password, autoConnect);
+        // A WPA2 profile on a WPA3-only AP connects through a temporary profile that Windows drops right away.
+        var wpa3 = NativeWifi.EnumerateAvailableNetworks()
+            .Where(n => n.InterfaceInfo.Id == id && n.Ssid.ToString() == ssid)
+            .Select(n => n.AuthenticationAlgorithm)
+            .DefaultIfEmpty(AuthenticationAlgorithm.RSNA_PSK)
+            .All(a => a == AuthenticationAlgorithm.WPA3_SAE);
+        var xml = ProfileXml.Build(ssid, password, autoConnect, wpa3);
         if (!NativeWifi.SetProfile(id, ProfileType.AllUser, xml, null, overwrite: true))
             throw new InvalidOperationException($"Windows 無法更新 {ssid} 的 Wi-Fi 設定。");
 

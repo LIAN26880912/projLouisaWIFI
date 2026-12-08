@@ -5,7 +5,7 @@ namespace LouisaWiFi.Windows.Platform;
 
 public static class ProfileXml
 {
-    public static string Build(string ssid, string password, bool autoConnect)
+    public static string Build(string ssid, string password, bool autoConnect, bool wpa3 = false)
     {
         if (string.IsNullOrWhiteSpace(ssid)) throw new ArgumentException("SSID is required.", nameof(ssid));
         if (password.Length is < 8 or > 63)
@@ -15,6 +15,7 @@ public static class ProfileXml
         var escapedPassword = SecurityElement.Escape(password);
         var hexSsid = Convert.ToHexString(Encoding.UTF8.GetBytes(ssid));
         var mode = autoConnect ? "auto" : "manual";
+        var authentication = wpa3 ? "WPA3SAE" : "WPA2PSK";
 
         return $"""
             <?xml version="1.0"?>
@@ -25,7 +26,7 @@ public static class ProfileXml
               <connectionMode>{mode}</connectionMode>
               <autoSwitch>false</autoSwitch>
               <MSM><security>
-                <authEncryption><authentication>WPA2PSK</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption>
+                <authEncryption><authentication>{authentication}</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption>
                 <sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{escapedPassword}</keyMaterial></sharedKey>
               </security></MSM>
             </WLANProfile>

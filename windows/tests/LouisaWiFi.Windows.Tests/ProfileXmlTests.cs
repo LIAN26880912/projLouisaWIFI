@@ -16,6 +16,17 @@ public class ProfileXmlTests
             .Element(ns + "SSID")!.Element(ns + "hex"));
         Assert.Equal("pass<&>123", (string?)document.Descendants(ns + "keyMaterial").Single());
         Assert.Equal("auto", (string?)document.Root.Element(ns + "connectionMode"));
+        Assert.Equal("WPA2PSK", (string?)document.Descendants(ns + "authentication").Single());
+    }
+
+    [Fact]
+    public void Wpa3OnlyNetworkGetsSaeProfile()
+    {
+        var document = XDocument.Parse(ProfileXml.Build("LOUISA COFFEE2", "12345678", autoConnect: false, wpa3: true));
+        XNamespace ns = "http://www.microsoft.com/networking/WLAN/profile/v1";
+
+        Assert.Equal("WPA3SAE", (string?)document.Descendants(ns + "authentication").Single());
+        Assert.Equal("AES", (string?)document.Descendants(ns + "encryption").Single());
     }
 
     [Theory]
