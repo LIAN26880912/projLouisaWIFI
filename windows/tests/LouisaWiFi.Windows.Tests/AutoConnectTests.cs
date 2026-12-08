@@ -261,6 +261,56 @@ public class AutoConnectTests
     }
 
     [Fact]
+    public async Task AllowedLookAlikeIsTriedInTheBackgroundAndRemembered()
+    {
+        var wifi = new FakeWifi { Scan = new([new WifiAccessPoint(Bssid, -50, "LOUISA COFFEE2")]), SuccessPassword = "good" };
+        var learned = new MemoryLearned();
+        var connector = new Connector(wifi, learned, new MemorySecrets(), new Clock());
+        var store = StoreAt("信義新生", 25, "wrong", "good");
+
+        var result = await connector.AutoConnectAsync(null, [store], [store], tryLookAlike: true);
+
+        Assert.Equal(WifiStatus.Connected, result?.Status);
+        Assert.Equal(["wrong", "good"], wifi.Tried.Select(item => item.Password));
+        Assert.All(wifi.Tried, item => Assert.Equal("LOUISA COFFEE2", item.Ssid));
+        Assert.Equal("信義新生", learned.All[LearnedStore.Normalize(Bssid)].StoreName);
+    }
+
+    [Fact]
+    public async Task PausedAttemptIsNotRetriedAutomaticallyForTenMinutes()
+    {
+        var store = StoreAt("店", 25, "pw");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wifi = new FakeWifi
+        {
+            ConnectHandler = async (_, token) =>
+            {
+                started.TrySetResult();
+                await Task.Delay(Timeout.Infinite, token);
+                return false;
+            }
+        };
+        var clock = new Clock();
+        var connector = new Connector(wifi, new MemoryLearned(), new MemorySecrets(), clock);
+
+        var automatic = connector.AutoConnectAsync(null, [store], [store]);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(connector.PauseAttempt());
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => automatic);
+        Assert.Equal(1, wifi.Restores);
+        Assert.False(connector.PauseAttempt());
+
+        clock.Now = start.AddMinutes(9);
+        Assert.Null(await connector.AutoConnectAsync(null, [store], [store]));
+        Assert.Single(wifi.Tried);
+
+        wifi.ConnectHandler = null;
+        clock.Now = start.AddMinutes(10).AddSeconds(1);
+        await connector.AutoConnectAsync(null, [store], [store]);
+        Assert.Equal(2, wifi.Tried.Count);
+    }
+
+    [Fact]
     public async Task NoLouisaNetworkSuggestsTheStoreSearch()
     {
         var wifi = new FakeWifi { Scan = new([new WifiAccessPoint(Bssid, -50, "Home")]) };

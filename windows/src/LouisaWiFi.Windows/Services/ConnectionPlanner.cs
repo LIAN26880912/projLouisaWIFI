@@ -121,6 +121,7 @@ public sealed class Connector
     private readonly Dictionary<string, DateTimeOffset> snoozed = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? active;
     private bool activeAutomatic;
+    private bool pauseRequested;
     private DateTimeOffset quietUntil = DateTimeOffset.MinValue;
     private DateTimeOffset? joiningSince;
 
@@ -144,13 +145,16 @@ public sealed class Connector
             ?? throw new InvalidOperationException("手動連線未執行。");
     }
 
-    /// location null: don't use Windows location; recent: stores to try after learned (and nearby) ones.
+    /// location null: don't use Windows location; recent: stores to try after learned (and nearby) ones;
+    /// tryLookAlike: the user allowed look-alike names for a while, so they are tried instead of only offered.
     public Task<WifiResult?> AutoConnectAsync(
         ILocationProvider? location,
         IReadOnlyList<Store> stores,
         IReadOnlyList<Store>? recent = null,
+        bool tryLookAlike = false,
         CancellationToken cancellationToken = default) =>
-        RunAsync(true, token => AutoConnectCoreAsync(location, stores, recent, manual: false, token), cancellationToken);
+        RunAsync(true, token => AutoConnectCoreAsync(location, stores, recent, manual: false, token, tryLookAlike: tryLookAlike),
+            cancellationToken);
 
     /// Menu/CLI "nearest store": same search as auto-connect, but a user action, so it ignores snoozes and the switch,
     /// also tries look-alike names, and interrupts another network Windows is still joining. replaceOther (the user
@@ -203,6 +207,19 @@ public sealed class Connector
         }
     }
 
+    /// The user stops the running attempt (automatic or manual); auto-connect then leaves its base station alone
+    /// for 10 minutes, like a failed one. Returns false when nothing was running.
+    public bool PauseAttempt()
+    {
+        lock (gate)
+        {
+            if (active is null) return false;
+            pauseRequested = true;
+            active.Cancel();
+            return true;
+        }
+    }
+
     public async Task CancelAndWaitAsync()
     {
         lock (gate) active?.Cancel();
@@ -223,6 +240,7 @@ public sealed class Connector
             current = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             active = current;
             activeAutomatic = automatic;
+            pauseRequested = false;
         }
 
         try
@@ -305,7 +323,8 @@ public sealed class Connector
         IReadOnlyList<Store>? recent,
         bool manual,
         CancellationToken cancellationToken,
-        bool replaceOther = false)
+        bool replaceOther = false,
+        bool tryLookAlike = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var now = clock.GetUtcNow();
@@ -341,7 +360,7 @@ public sealed class Connector
             return Report(WifiResult.NoLouisa());
         var scan = target.Scan;
         var names = scan.AccessPoints.Select(p => p.Ssid).Distinct().ToList();
-        if (target.Tier == NetworkTier.LookAlike && !manual)
+        if (target.Tier == NetworkTier.LookAlike && !manual && !tryLookAlike)
         {
             Trace?.Invoke($"附近只有名稱像路易莎的 Wi-Fi，等使用者決定：{string.Join("、", names)}");
             return Report(WifiResult.LookAlike(names));
@@ -529,6 +548,11 @@ public sealed class Connector
 
     private void FinishAttempt(Attempt attempt)
     {
+        if (attempt.Scan is { AccessPoints: [var strongest, ..] } && TakePause())
+        {
+            snoozed[LearnedStore.Normalize(strongest.Bssid)] = clock.GetUtcNow().AddMinutes(10);
+            Trace?.Invoke("已暫停這次嘗試，10 分鐘內不自動重試此基地台。");
+        }
         if (!attempt.ProfileCaptured || attempt.Connected) return;
         if (wifi.Current is { } current && OnLouisa(current))
             ConnectedDuringAttempt(attempt, current);
@@ -573,6 +597,16 @@ public sealed class Connector
     {
         StatusChanged?.Invoke(result);
         return result;
+    }
+
+    private bool TakePause()
+    {
+        lock (gate)
+        {
+            var paused = pauseRequested;
+            pauseRequested = false;
+            return paused;
+        }
     }
 
     private WifiResult Snooze(string key, string message)

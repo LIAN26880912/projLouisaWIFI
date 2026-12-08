@@ -3,7 +3,9 @@ using System.Text.Json;
 namespace LouisaWiFi.Windows.Services;
 
 /// UseLocation off (default): auto-connect skips Windows location; visited stores are tried either way.
-public sealed record AppSettings(bool AutoConnect = true, bool OnlyKnown = false, bool UseLocation = false);
+/// LookAlikeUntil: until then auto-connect also tries look-alike Wi-Fi names instead of only offering them.
+public sealed record AppSettings(
+    bool AutoConnect = true, bool OnlyKnown = false, bool UseLocation = false, DateTimeOffset? LookAlikeUntil = null);
 
 public sealed class SettingsStore
 {
@@ -20,10 +22,12 @@ public sealed class SettingsStore
     public bool AutoConnect => settings.AutoConnect;
     public bool OnlyKnown => settings.OnlyKnown;
     public bool UseLocation => settings.UseLocation;
+    public DateTimeOffset? LookAlikeUntil => settings.LookAlikeUntil;
 
     public void SetAutoConnect(bool enabled) => Save(settings with { AutoConnect = enabled });
     public void SetOnlyKnown(bool enabled) => Save(settings with { OnlyKnown = enabled });
     public void SetUseLocation(bool enabled) => Save(settings with { UseLocation = enabled });
+    public void SetLookAlikeUntil(DateTimeOffset? until) => Save(settings with { LookAlikeUntil = until });
 
     private void Save(AppSettings next)
     {

@@ -138,6 +138,9 @@ sealed class TrayApp : ApplicationContext
             ? Item(unknown.Message, ChooseStoreAsync, "點這裡選擇所在門市，之後會自動辨識")
             : Disabled(lastStatus?.Message ?? Connector.NotConnected);
         items.Add(status);
+        if (Connecting)
+            items.Add(Item("暫停這次嘗試", () => { PauseAttempt(); return Task.CompletedTask; },
+                "停止目前的連線嘗試；10 分鐘內不會自動重試這個基地台"));
 
         var known = KnownStores();
         var onlyKnown = settings.OnlyKnown;
@@ -195,6 +198,7 @@ sealed class TrayApp : ApplicationContext
         var useLocation = Toggle("用定位找新門市", settings.UseLocation, ToggleUseLocation);
         useLocation.ToolTipText = "開啟時先試附近 3 家門市；不論開關都會再試最近去過與最常去的門市。「連線到最近的門市」一律使用定位";
         items.Add(useLocation);
+        items.Add(LookAlikeMenu());
         items.Add(Toggle("只顯示連過的門市", onlyKnown, ToggleOnlyKnown));
         var login = Toggle("登入時開啟", SafeLoginEnabled(), ToggleLogin);
         login.Enabled = loginItem.Supported;
@@ -276,11 +280,10 @@ sealed class TrayApp : ApplicationContext
 
     private Task ConnectNearestAsync() => ConnectNearestAsync(replaceOther: false);
 
-    /// useLocation false: the look-alike notice follows the location switch instead of always locating.
-    private async Task ConnectNearestAsync(bool replaceOther, bool useLocation = true)
+    private async Task ConnectNearestAsync(bool replaceOther)
     {
         var result = await RunManualAsync(token => connector.ConnectNearestAsync(
-            useLocation ? location : null, Stores.All, RecentStores(), replaceOther, token), needPosition: useLocation);
+            location, Stores.All, RecentStores(), replaceOther, token), needPosition: true);
         if (IsNoLouisa(result) && !closing) await ChooseStoreAsync();
     }
 
@@ -470,6 +473,50 @@ sealed class TrayApp : ApplicationContext
         }
     }
 
+    /// Like Windows Nearby sharing: on for a while, then off by itself; the title shows what is left when the menu opens.
+    private ToolStripMenuItem LookAlikeMenu()
+    {
+        var left = LookAlikeRemaining();
+        var item = new ToolStripMenuItem(Escape(left is { } time
+            ? $"擴大嘗試其他路易莎 Wi-Fi（剩 {Math.Ceiling(time.TotalMinutes)} 分）"
+            : "擴大嘗試其他路易莎 Wi-Fi"))
+        {
+            Checked = left is not null,
+            Enabled = settings.AutoConnect,
+            ToolTipText = "期間內，名稱像路易莎但不是 LouisaCoffee、Louisa、Louisa Coffee 的 Wi-Fi 也會在背景用門市密碼嘗試"
+        };
+        item.DropDownItems.Add(Toggle("關閉", left is null, () => SetLookAlike(null)));
+        item.DropDownItems.Add(Toggle("10 分鐘", false, () => SetLookAlike(TimeSpan.FromMinutes(10))));
+        item.DropDownItems.Add(Toggle("1 小時", false, () => SetLookAlike(TimeSpan.FromHours(1))));
+        return item;
+    }
+
+    private TimeSpan? LookAlikeRemaining() =>
+        settings.LookAlikeUntil is { } until && until > DateTimeOffset.Now ? until - DateTimeOffset.Now : null;
+
+    private void SetLookAlike(TimeSpan? duration)
+    {
+        if (closing) return;
+        try { settings.SetLookAlikeUntil(duration is { } span ? DateTimeOffset.Now + span : null); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Notify($"無法更新設定：{error.Message}");
+            return;
+        }
+        AppLog.Write(duration is { } on ? $"擴大嘗試其他路易莎 Wi-Fi {on.TotalMinutes} 分鐘" : "關閉擴大嘗試");
+        if (duration is null) return;
+        // Let the outcome of the wider attempt be notified even if it repeats an earlier notice.
+        lastSuggestion = null;
+        QueueAutomatic();
+    }
+
+    private void PauseAttempt()
+    {
+        if (closing || !connector.PauseAttempt()) return;
+        // shortcut: a pause during the Wi-Fi scan has no base station to snooze yet, so the next check may retry.
+        OnStatusChanged(WifiResult.Idle("已暫停這次嘗試，10 分鐘內不會自動重試這個基地台。"));
+    }
+
     private void ToggleOnlyKnown()
     {
         try { settings.SetOnlyKnown(!settings.OnlyKnown); }
@@ -566,7 +613,8 @@ sealed class TrayApp : ApplicationContext
             await EnsureLocationAccessAsync(userInitiated: false, needPosition: settings.UseLocation);
             if (closing || manualRunning || !settings.AutoConnect) return;
             var result = await connector.AutoConnectAsync(
-                settings.UseLocation ? location : null, Stores.All, RecentStores(), lifetime.Token);
+                settings.UseLocation ? location : null, Stores.All, RecentStores(), LookAlikeRemaining() is not null,
+                lifetime.Token);
             if (closing || result is null) return;
             if (result.Status == WifiStatus.Connected || wifi.HasInternet) lastSuggestion = null;
             // The 15 s timer keeps checking; say "nothing found" once per offline spell, not every tick.
@@ -706,8 +754,11 @@ sealed class TrayApp : ApplicationContext
                 Notify($"{message}\n點這則通知可選擇所在門市，之後會自動辨識。", ChooseStoreAsync);
                 break;
             case Suggestion.TryLookAlike:
-                Notify($"{message}\n點這則通知可嘗試連線。",
-                    () => ConnectNearestAsync(replaceOther: false, useLocation: settings.UseLocation));
+                Notify($"{message}\n點這則通知可擴大嘗試 10 分鐘。", () =>
+                {
+                    SetLookAlike(TimeSpan.FromMinutes(10));
+                    return Task.CompletedTask;
+                });
                 break;
             default:
                 Notify(message);
