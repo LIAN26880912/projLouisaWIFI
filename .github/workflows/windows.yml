@@ -7,6 +7,9 @@ on:
   pull_request:
     paths: ["windows/**", "data/**", "app/AppIcon.png", ".github/workflows/windows.yml"]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: windows-latest
