@@ -107,6 +107,11 @@ Windows 版由 fork 維護者與 GitHub Copilot agent 協作：程式、測試�
 
 - **範圍**：`windows/` 以外只改了 `README.md`（一段連結）、`release.yml`（新增 windows job）與新增 `windows.yml`；未動 Swift、`build.sh`、`install.sh`、腳本與門市資料。
 - **建議優先審閱**：兩個 workflow 的權限與觸發條件；`Services/Updater.cs`（只信任本 repo 的網址並驗證 SHA-256）；`Platform/NativeWifiAdapter.cs`、`ProfileXml.cs`（改寫與還原 Wi-Fi 設定檔）；`Services/ConnectionPlanner.cs`（試哪些門市與密碼）。
+- **只有 Mac 時怎麼審閱**：
+  1. 看 PR 的 **Windows CI** 檢查：在 GitHub 的 Windows 主機上執行全部單元測試，並用與發佈相同的 `build.ps1` 打包 x64 與 arm64。外部貢獻者的 PR 需要先在 PR 頁按「Approve and run」才會執行。
+  2. 單元測試以假的 Wi-Fi 與定位（`tests/` 內的 `FakeWifi`、`FakeLocation`）涵蓋選網路、選密碼、暫停與更新驗證；只有 `Platform/` 直接操作 Wi-Fi 與定位，這部分由 fork 維護者實機測試。
+  3. 想實際操作時，可從該次 CI 的 **Artifacts** 下載 `LouisaWiFi-windows`，在 Apple Silicon Mac 的 Windows 11 ARM 虛擬機（例如 Parallels、UTM）執行 `-arm64` 版；虛擬機的網路是虛擬網卡，看不到真的 Wi-Fi，只能檢查選單、搜尋門市與統計視窗。
+  4. `release.yml` 的 windows job 排在 Mac release 之後；它失敗時 Mac 版仍會照常發佈，只是少了 Windows zip。
 - **已知限制**：arm64 只確認能建置；release job 與自動更新只在 fork 上驗證過，尚未在本 repo 的 tag 上跑過。
 - **需要維護者處理**：合併後發佈一次新版（確認 release 附上兩種 Windows zip）；決定是否為 Windows 版簽章；如不打算維護 Windows 版，可只合併 `windows/`，不合併 `release.yml` 的變更。
 
